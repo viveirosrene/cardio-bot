@@ -32,49 +32,102 @@ PAYMENT_METHODS_INFO = {
     ),
 }
 
-# Opciones de estudio/motivo para la Dra. Damiana Arrieche (duration_minutes define si bloquea 30 o 60 min)
+# Opciones de estudio/motivo para la Dra. Damiana Arrieche (sin mostrar duración al paciente)
 DAMIANA_SERVICES = [
     {
         "id": "dam_cons_ekg",
         "title": "Consulta + EKG (50$)",
-        "description": "Duración: 30 min | Incluye interrogatorio y electrocardiograma",
+        "description": "Incluye interrogatorio y electrocardiograma",
         "label": "Consulta Cardiológica + EKG (50$)",
         "duration_minutes": 30,
     },
     {
         "id": "dam_eco_tt",
         "title": "Ecocardiograma TT (50$)",
-        "description": "Duración: 30 min | Doppler color, entrega inmediata",
+        "description": "Doppler color, entrega inmediata",
         "label": "Ecocardiograma Transtorácico (50$)",
         "duration_minutes": 30,
     },
     {
         "id": "dam_cons_eco",
         "title": "Consulta + Eco TT (100$)",
-        "description": "Duración: 1 hora (2 bloques) | Consulta, EKG y Ecocardiograma",
+        "description": "Consulta, EKG y Ecocardiograma",
         "label": "Consulta + EKG + Ecocardiograma TT (100$)",
         "duration_minutes": 60,
     },
     {
         "id": "dam_holter",
         "title": "Holter de Ritmo (50$)",
-        "description": "Duración: 30 min | Monitoreo 24h, incluye pilas",
+        "description": "Monitoreo 24h, incluye pilas",
         "label": "Holter de Ritmo (50$)",
         "duration_minutes": 30,
     },
     {
         "id": "dam_mapa",
         "title": "MAPA de Tensión (50$)",
-        "description": "Duración: 30 min | Monitoreo 24h, incluye pilas",
+        "description": "Monitoreo 24h, incluye pilas",
         "label": "MAPA (50$)",
         "duration_minutes": 30,
     },
     {
         "id": "dam_otro",
         "title": "Otro estudio / motivo",
-        "description": "Duración: 30 min | Escribir motivo manualmente",
+        "description": "Escribir motivo manualmente",
         "label": "Otro",
         "duration_minutes": 30,
+    },
+]
+
+# Opciones exclusivas de estudio/motivo para el Dr. Gabriel Arrieche
+# (Títulos <= 24 caracteres para cumplir el límite de listas de WhatsApp)
+GABRIEL_SERVICES = [
+    {
+        "id": "gab_consulta",
+        "title": "Consulta (40$)",
+        "description": "Consulta de Cirugía Cardiovascular",
+        "label": "Consulta Cirugía Cardiovascular (40$)",
+    },
+    {
+        "id": "gab_carotideo",
+        "title": "Doppler Carotídeo (40$)",
+        "description": "Ecodoppler Carotídeo (arterias del cuello)",
+        "label": "Ecodoppler Carotídeo (40$)",
+    },
+    {
+        "id": "gab_ven_mmii",
+        "title": "Doppler Ven. MMII (40$)",
+        "description": "Ecodoppler Venoso Miembros Inferiores",
+        "label": "Ecodoppler Venoso Miembros Inferiores (40$)",
+    },
+    {
+        "id": "gab_art_mmii",
+        "title": "Doppler Art. MMII (40$)",
+        "description": "Ecodoppler Arterial Miembros Inferiores",
+        "label": "Ecodoppler Arterial Miembros Inferiores (40$)",
+    },
+    {
+        "id": "gab_ven_mmss",
+        "title": "Doppler Ven. MMSS (40$)",
+        "description": "Ecodoppler Venoso Miembros Superiores",
+        "label": "Ecodoppler Venoso Miembros Superiores (40$)",
+    },
+    {
+        "id": "gab_art_mmss",
+        "title": "Doppler Art. MMSS (40$)",
+        "description": "Ecodoppler Arterial Miembros Superiores",
+        "label": "Ecodoppler Arterial Miembros Superiores (40$)",
+    },
+    {
+        "id": "gab_comb_mmii",
+        "title": "Art. y Ven. MMII (80$)",
+        "description": "Ecodoppler Arterial y Venoso Miembros Inferiores",
+        "label": "Ecodoppler Arterial y Venoso MMII (80$)",
+    },
+    {
+        "id": "gab_otro",
+        "title": "Otro estudio / motivo",
+        "description": "Escribir motivo manualmente",
+        "label": "Otro",
     },
 ]
 
@@ -101,7 +154,7 @@ DOCTORS_CATALOG = [
             "💵 *Servicios y Tarifas (BCV — No contamos con punto de venta):*\n"
             "• *Consulta Cardiológica:* *50$* _(incluye interrogatorio, examen físico, Electrocardiograma/EKG, revisión de estudios y plan terapéutico)_.\n"
             "• *Ecocardiograma Transtorácico y Doppler color:* *50$* _(evalúa anatomía del corazón, entrega inmediata, sin preparación)_.\n"
-            "• *Consulta + Ecocardiograma TT:* *100$* _(el mismo día, requiere 1 hora de consulta)_.\n"
+            "• *Consulta + Ecocardiograma TT:* *100$* _(el mismo día, debe indicarlo al agendar)_.\n"
             "• *Holter de Ritmo:* *50$* _(evalúa arritmias, incluye pilas, informe impreso en 2 a 3 días hábiles)_.\n"
             "• *MAPA:* *50$* _(evalúa tensión arterial, incluye pilas, informe impreso en 2 a 3 días hábiles)_."
         ),
@@ -122,8 +175,8 @@ DOCTORS_CATALOG = [
             "💵 *Servicios y Tarifas (BCV — Informe inmediato | No contamos con punto de venta):*\n"
             "• *Consulta Cirugía Cardiovascular:* *40$*\n"
             "• *Ecodoppler Carotídeo:* *40$* _(evalúa arterias del cuello)_.\n"
-            "• *Ecodoppler Arterial o Venoso:* *40$ c/u* _(miembros superiores o inferiores)_.\n"
-            "• *Consulta + Ecodoppler:* *80$*"
+            "• *Ecodoppler Venoso o Arterial (MMII / MMSS):* *40$ c/u* _(miembros inferiores o superiores)_.\n"
+            "• *Ecodoppler Arterial y Venoso MMII:* *80$*"
         ),
     },
     {
