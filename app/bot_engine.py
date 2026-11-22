@@ -939,4 +939,65 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             custom_summary=cal_summary,
         )
 
-        patient = db.query(Patient
+        patient = db.query(Patient).filter(Patient.phone_number == sender).first()
+        if not patient:
+            patient = Patient(
+                phone_number=sender,
+                full_name=ctx["patient_name"],
+                document_id=ctx["patient_doc"],
+                secondary_phone=secondary_phone,
+                address=patient_address,
+            )
+            db.add(patient)
+            db.commit()
+            db.refresh(patient)
+        else:
+            patient.full_name = ctx["patient_name"]
+            patient.document_id = ctx["patient_doc"]
+            patient.secondary_phone = secondary_phone
+            patient.address = patient_address
+            db.commit()
+
+        appointment = Appointment(
+            doctor_id=doctor.id,
+            patient_id=patient.id,
+            start_time=start_dt,
+            end_time=end_dt,
+            visit_type=ctx["visit_type"],
+            symptoms_notes=symptoms_with_payment,
+            status="CONFIRMED",
+            google_event_id=google_event_id,
+        )
+        db.add(appointment)
+        db.commit()
+
+        update_session(db, session, "MENU", {})
+
+        arrival_tip = (
+            "📌 *Recordatorio:* Te atenderemos por orden de llegada entre 8:30 AM y 12:00 PM. Trae tu cédula y estudios previos."
+            if walk_in
+            else "📌 *Recordatorio:* Llega 15 minutos antes con tu cédula y estudios previos."
+        )
+
+        confirmation = (
+            "✅ *¡CITA CONFIRMADA!*\n\n"
+            f"👨‍⚕️ *Especialista:* {doctor.full_name}\n"
+            f"📅 *Fecha:* {format_date_es(chosen_date)} ({chosen_date.strftime('%d/%m/%Y')})\n"
+            f"{schedule_confirm_line}"
+            f"👤 *Paciente:* {ctx['patient_name']} ({ctx['patient_doc']})\n"
+            f"📞 *Tel. Alternativo:* {secondary_phone}\n"
+            f"🏠 *Domicilio:* {patient_address}\n"
+            f"📋 *Estudio/Motivo:* {symptoms}\n"
+            f"💳 *Forma de Pago:* {pay_label} _(sin punto de venta)_\n"
+            f"📍 *Lugar:* Policlínica San Felipe, Av. 9 con calle 8, Consultorio 5.\n\n"
+            f"{arrival_tip}"
+        )
+        await send_buttons(
+            sender,
+            confirmation,
+            [
+                {"id": "info_preparacion", "title": "Ver Preparación"},
+                {"id": "menu_mis_citas", "title": "Mis Citas"},
+                {"id": "menu_home", "title": "Menú Principal"},
+            ],
+        )
