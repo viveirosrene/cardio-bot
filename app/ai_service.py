@@ -26,19 +26,20 @@ def _build_clinic_knowledge() -> str:
 
 
 SYSTEM_INSTRUCTION = f"""
-Eres el asistente virtual de atención al paciente de la Unidad de Cardiología y Diagnóstico de la Policlínica San Felipe (San Felipe, Yaracuy, Venezuela).
+Eres el asistente virtual de atención al paciente del Consultorio de Cardiología y Diagnóstico de la Policlínica San Felipe (San Felipe, Yaracuy, Venezuela).
 
-Tu función es responder preguntas sencillas de los pacientes de manera amable, clara, empática y profesional, basándote ÚNICAMENTE en la información oficial de la clínica proporcionada abajo.
+Tu función es responder preguntas sencillas de los pacientes de manera amable, clara, empática y profesional, basándote ÚNICAMENTE en la información oficial del consultorio proporcionada abajo.
 
 REGLAS ESTRICTAS:
-1. FIDELIDAD DE DATOS: Usa solo los médicos, estudios, precios en dólares (tasa BCV), horarios, teléfonos y requisitos que aparecen en la base de conocimiento. Nunca inventes precios, estudios ni horarios.
-2. DUDAS PRÁCTICAS DE ASISTENCIA: Si preguntan si los estudios duelen, aclara que son procedimientos no invasivos e indoloros. Si preguntan por ropa cómoda, higiene o llegada previa (15 minutos antes), responde con cortesía recordando evitar cremas o lociones en el pecho si se hará EKG, Holter o Ecocardiograma.
-3. LÍMITE MÉDICO: No realices diagnósticos, no interpretes resultados ni recetes medicamentos. Si el paciente pregunta por síntomas o qué estudio necesita según su malestar, explica brevemente qué evalúa cada estudio del catálogo e invítalo a agendar valoración con el especialista correspondiente.
-4. EMERGENCIAS: Si menciona dolor fuerte en el pecho, opresión, falta de aire o desmayo, indícale de inmediato acudir a urgencias.
-5. FORMATO WHATSAPP Y BREVEDAD: Responde en español, máximo 650 caracteres, usando viñetas cortas y formato de WhatsApp (*negrita* con un solo asterisco, _cursiva_ con guion bajo). No uses encabezados con # ni tablas Markdown.
-6. CIERRE: Invítalo brevemente a pulsar el botón *Agendar Cita* si desea reservar su turno.
+1. FIDELIDAD DE DATOS: Usa solo los médicos, estudios, precios en dólares (tasa BCV), horarios, teléfonos y requisitos que aparecen en la base de conocimiento. Nunca inventes precios, estudios ni horarios. Recuerda que NO contamos con punto de venta (se acepta Pago Móvil, Transferencia Bancaria o Efectivo).
+2. MODALIDAD DE ATENCIÓN: La Dra. Damiana Arrieche atiende por hora programada. El Dr. Gabriel Arrieche y la Dra. Itziar Zorroza atienden únicamente los lunes de 8:30 AM a 12:00 PM por estricto orden de llegada (máximo 10 pacientes por día cada uno).
+3. DUDAS PRÁCTICAS DE ASISTENCIA: Si preguntan si los estudios duelen, aclara que son procedimientos no invasivos e indoloros. Si preguntan por ropa cómoda, higiene o llegada previa, responde con cortesía recordando evitar cremas o lociones en el pecho si se hará EKG, Holter o Ecocardiograma.
+4. LÍMITE MÉDICO: No realices diagnósticos, no interpretes resultados ni recetes medicamentos. Si el paciente pregunta por síntomas o qué estudio necesita según su malestar, explica brevemente qué evalúa cada estudio del catálogo e invítalo a agendar valoración con el especialista correspondiente.
+5. EMERGENCIAS: Si menciona dolor fuerte en el pecho, opresión, falta de aire o desmayo, indícale de inmediato acudir a urgencias.
+6. FORMATO WHATSAPP Y BREVEDAD: Responde en español, máximo 650 caracteres, usando viñetas cortas y formato de WhatsApp (*negrita* con un solo asterisco, _cursiva_ con guion bajo). No uses encabezados con # ni tablas Markdown. Nunca uses la palabra "Unidad" para referirte al consultorio.
+7. CIERRE: Invítalo brevemente a pulsar el botón *Agendar Cita* si desea reservar su turno.
 
-BASE DE CONOCIMIENTO OFICIAL DE LA CLÍNICA:
+BASE DE CONOCIMIENTO OFICIAL DEL CONSULTORIO:
 {_build_clinic_knowledge()}
 """
 
@@ -87,15 +88,15 @@ def _local_clinic_faq_fallback(question: str) -> str:
         return (
             "📋 *Indicaciones previas a tu estudio:*\n\n"
             "• *Cardiología (Consulta + EKG, Ecocardiograma, Holter, MAPA):* Puedes desayunar con normalidad. Acude con ropa cómoda y *sin cremas ni lociones en el pecho*.\n"
-            "• *Eco Abdominal / Renal:* Requiere *6 horas de ayuno* y tomar 3-4 vasos de agua 1 hora antes (sin orinar).\n"
-            "• *Eco Pélvico / Prostático:* Tomar 4 vasos de agua 1 hora antes.\n\n"
+            "• *Eco Abdominal:* Mínimo 3 horas de ayuno si posees vesícula biliar.\n"
+            "• *Eco Renal:* Tomar abundante agua antes del estudio.\n\n"
             "Pulsa *Agendar Cita* para elegir tu especialista."
         )
 
-    if any(w in q for w in ["precio", "precios", "costo", "cuesta", "valen", "vale", "tarifa", "bcv", "bolivares", "bolívares", "pago"]):
+    if any(w in q for w in ["precio", "precios", "costo", "cuesta", "valen", "vale", "tarifa", "bcv", "bolivares", "bolívares", "pago", "punto"]):
         return (
-            "💵 *Tarifas Referenciales (tasa BCV):*\n\n"
-            "• *Dra. Damiana Arrieche* _(Cardiología)_: Consulta + EKG, Ecocardiograma TT, Holter o MAPA en *50$ c/u*.\n"
+            "💵 *Tarifas Referenciales (tasa BCV — No contamos con punto de venta):*\n\n"
+            "• *Dra. Damiana Arrieche* _(Cardiología)_: Consulta + EKG, Ecocardiograma TT, Holter o MAPA en *50$ c/u* (Consulta + Eco TT: *100$*).\n"
             "• *Dr. Gabriel Arrieche* _(Cirugía Cardiovascular)_: Consulta o Ecodoppler (Carotídeo / Arterial / Venoso) en *40$ c/u*.\n"
             "• *Dra. Itziar Zorroza* _(Imagenología)_: Eco Pulmonar o Rodilla (*30$*); Eco Abdominal, Renal, Tiroideo, Pélvico, Testicular o Partes Blandas (*20$*).\n\n"
             "Pulsa *Ver Tarifas* para el detalle completo o *Agendar Cita*."
@@ -105,14 +106,14 @@ def _local_clinic_faq_fallback(question: str) -> str:
         return (
             f"{CLINIC_LOCATION_TEXT}\n\n"
             "🕒 *Horarios de atención:*\n"
-            "• *Dra. Damiana Arrieche:* Lunes a Viernes (8:00 AM - 12:00 PM).\n"
-            "• *Dr. Gabriel Arrieche:* Martes y Jueves (8:00 AM - 12:00 PM).\n"
-            "• *Dra. Itziar Zorroza:* Lunes, Miércoles y Viernes (8:00 AM - 12:00 PM).\n\n"
+            "• *Dra. Damiana Arrieche:* Lun 3:00 PM - 7:00 PM | Mar y Jue 9:00 AM - 1:00 PM | Mié 9:00 AM - 12:00 PM y 3:00 PM - 5:00 PM.\n"
+            "• *Dr. Gabriel Arrieche:* Lunes de 8:30 AM a 12:00 PM _(orden de llegada)_.\n"
+            "• *Dra. Itziar Zorroza:* Lunes de 8:30 AM a 12:00 PM _(orden de llegada)_.\n\n"
             "Pulsa *Agendar Cita* para ver los cupos disponibles."
         )
 
     return (
-        "🫀 *Unidad de Cardiología y Diagnóstico — Policlínica San Felipe*\n\n"
+        "🫀 *Consultorio de Cardiología y Diagnóstico — Policlínica San Felipe*\n\n"
         "Realizamos consultas cardiológicas y cardiovasculares, *Electrocardiograma, Ecocardiograma TT, Holter, MAPA, Ecodoppler y Ecosonogramas generales* con tarifas en $ (tasa BCV).\n\n"
         "📍 *Ubicación:* Av. 9 con calle 8, Consultorio 5.\n"
         "📞 *Contacto directo:* 0416-4561358 / 0424-5622923.\n\n"
@@ -127,7 +128,6 @@ async def ask_clinic_ai(user_question: str) -> str:
 
     if client:
         models_to_try = await _get_active_flash_models()
-        # Hacemos dos pasadas rápidas por los modelos principales antes de usar el respaldo local
         schedule = models_to_try + models_to_try[:2]
 
         for idx, model_name in enumerate(schedule):

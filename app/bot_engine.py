@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, time
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -10,7 +10,10 @@ from app.clinic_catalog import (
     CLINIC_LOCATION_TEXT,
     DOCTORS_CATALOG,
     PREPARATION_GUIDES_TEXT,
+    PAYMENT_METHODS_INFO,
+    DAMIANA_SERVICES,
     get_doctor_card_by_name,
+    get_doctor_catalog_cfg,
 )
 from app.calendar_service import (
     get_available_slots,
@@ -19,9 +22,7 @@ from app.calendar_service import (
 )
 from app.ai_service import ask_clinic_ai
 from app.bcv_service import get_bcv_usd_rate, format_bs
-
 from app.whatsapp_service import send_text, send_buttons, send_list
-from app.ai_service import ask_clinic_ai
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/Caracas"))
 SECRETARY_PHONE = os.getenv("SECRETARY_PHONE", "")
@@ -64,9 +65,59 @@ def format_time_12h(time_24: str) -> str:
     return datetime.strptime(time_24, "%H:%M").strftime("%I:%M %p")
 
 
-def get_valid_slots_for_date(doc: Doctor, target_date: date) -> list[str]:
+def is_walk_in_doctor(doc: Doctor) -> bool:
+    cfg = get_doctor_catalog_cfg(doc.full_name)
+    return cfg.get("booking_mode") == "WALK_IN"
+
+
+def get_walk_in_max_per_day(doc: Doctor) -> int:
+    cfg = get_doctor_catalog_cfg(doc.full_name)
+    return int(cfg.get("max_patients_per_day") or 10)
+
+
+def count_confirmed_appointments_for_date(db: Session, doctor_id: int, target_date: date) -> int:
+    day_start = datetime.combine(target_date, time(0, 0), tzinfo=TZ)
+    day_end = day_start + timedelta(days=1)
+    return (
+        db.query(Appointment)
+        .filter(
+            Appointment.doctor_id == doctor_id,
+            Appointment.status == "CONFIRMED",
+            Appointment.start_time >= day_start,
+            Appointment.start_time < day_end,
+        )
+        .count()
+    )
+
+
+def get_walk_in_remaining_spots(db: Session, doc: Doctor, target_date: date) -> int:
+    weekday_key = str(target_date.weekday())
+    day_blocks = (doc.working_hours or {}).get(weekday_key, [])
+    if not day_blocks:
+        return 0
+
+    # Si es hoy mismo, verificamos que aún no haya pasado la hora de cierre (12:00 PM)
+    now = datetime.now(TZ)
+    if target_date == now.date():
+        eh, em = map(int, day_blocks[-1]["end"].split(":"))
+        close_dt = datetime.combine(target_date, time(eh, em), tzinfo=TZ)
+        if now >= close_dt - timedelta(minutes=15):
+            return 0
+
+    booked = count_confirmed_appointments_for_date(db, doc.id, target_date)
+    max_spots = get_walk_in_max_per_day(doc)
+    return max(0, max_spots - booked)
+
+
+def get_valid_slots_for_date(
+    doc: Doctor, target_date: date, required_duration_minutes: int | None = None
+) -> list[str]:
     slots = get_available_slots(
-        doc.google_calendar_id, target_date, doc.working_hours, doc.slot_duration_minutes
+        doc.google_calendar_id,
+        target_date,
+        doc.working_hours,
+        doc.slot_duration_minutes,
+        required_duration_minutes=required_duration_minutes,
     )
     now = datetime.now(TZ)
     if target_date == now.date():
@@ -107,6 +158,7 @@ def update_session(db: Session, session: ChatSession, step: str, data: dict | No
         flag_modified(session, "context_data")
     db.commit()
 
+
 async def send_main_menu(to: str):
     bcv_rate = await get_bcv_usd_rate()
     bcv_line = (
@@ -115,7 +167,7 @@ async def send_main_menu(to: str):
         else ""
     )
     welcome = (
-        "🫀 *Unidad de Cardiología y Diagnóstico*\n"
+        "🫀 *Consultorio de Cardiología y Diagnóstico*\n"
         "🏥 *Policlínica San Felipe*\n\n"
         f"{bcv_line}"
         "¡Hola! Bienvenido a nuestro asistente virtual. Puedes pulsar un botón o *escribirme directamente tu duda* sobre estudios, precios en $ (BCV), horarios o preparación.\n\n"
@@ -147,6 +199,78 @@ async def send_doctor_selector(db: Session, session: ChatSession, sender: str):
         "Elegir Doctor",
         "Especialistas",
         rows,
+    )
+
+
+async def send_date_selector_for_doctor(
+    db: Session, session: ChatSession, sender: str, doc: Doctor, ctx: dict
+):
+    today = datetime.now(TZ).date()
+    walk_in = is_walk_in_doctor(doc)
+    req_duration = ctx.get("duration_minutes") or doc.slot_duration_minutes
+
+    available_dates = []
+    date_rows = []
+
+    # Buscamos hasta 35 días hacia adelante (ideal para doctores que atienden solo los lunes)
+    for offset in range(0, 35):
+        candidate = today + timedelta(days=offset)
+        if walk_in:
+            remaining = get_walk_in_remaining_spots(db, doc, candidate)
+            if remaining > 0:
+                max_spots = get_walk_in_max_per_day(doc)
+                available_dates.append(candidate)
+                date_rows.append(
+                    {
+                        "id": f"date_{candidate.isoformat()}",
+                        "title": f"Hoy ({format_date_es(candidate)})" if candidate == today else format_date_es(candidate),
+                        "description": f"Orden de llegada (8:30 AM - 12:00 PM) | {remaining}/{max_spots} cupos",
+                    }
+                )
+        else:
+            slots = get_valid_slots_for_date(doc, candidate, required_duration_minutes=req_duration)
+            if slots:
+                available_dates.append(candidate)
+                date_rows.append(
+                    {
+                        "id": f"date_{candidate.isoformat()}",
+                        "title": f"Hoy ({format_date_es(candidate)})" if candidate == today else format_date_es(candidate),
+                        "description": f"Turnos disponibles ({candidate.strftime('%d/%m/%Y')})",
+                    }
+                )
+
+        if len(available_dates) >= 7:
+            break
+
+    if not available_dates:
+        update_session(db, session, "MENU", {})
+        await send_text(
+            sender,
+            "Lo sentimos, no hay cupos disponibles en los próximos días para este especialista. Escribe *Menu* para volver.",
+        )
+        return
+
+    date_rows.append(
+        {
+            "id": "back_to_doctors",
+            "title": "⬅️ Cambiar de Doctor",
+            "description": "Ver los servicios y precios de otro especialista",
+        }
+    )
+
+    update_session(db, session, "SELECT_DATE", ctx)
+    extra_note = (
+        "\n⚠️ _Atención por estricto orden de llegada (máx. 10 pacientes por lunes)._"
+        if walk_in
+        else ""
+    )
+    await send_list(
+        sender,
+        f"📅 *Paso 2 de 5: Fecha*\nEspecialista: *{doc.full_name}*{extra_note}\n\n"
+        "Elige el día disponible para tu cita:",
+        "Ver Fechas",
+        "Fechas Disponibles",
+        date_rows,
     )
 
 
@@ -182,6 +306,13 @@ async def show_patient_appointments(db: Session, sender: str):
     if len(upcoming) == 1:
         appt = upcoming[0]
         local_start = appt.start_time.astimezone(TZ)
+        walk_in = is_walk_in_doctor(appt.doctor)
+        time_display = (
+            "8:30 AM - 12:00 PM *(Por orden de llegada)*"
+            if walk_in
+            else local_start.strftime("%I:%M %p")
+        )
+
         extra_info = ""
         if getattr(patient, "secondary_phone", None):
             extra_info += f"📞 *Tel. Alternativo:* {patient.secondary_phone}\n"
@@ -192,7 +323,7 @@ async def show_patient_appointments(db: Session, sender: str):
             "🗓️ *Tu Próxima Cita*\n\n"
             f"👨‍⚕️ *Especialista:* {appt.doctor.full_name}\n"
             f"📅 *Fecha:* {format_date_es(local_start.date())} ({local_start.strftime('%d/%m/%Y')})\n"
-            f"🕒 *Hora:* {local_start.strftime('%I:%M %p')}\n"
+            f"🕒 *Horario:* {time_display}\n"
             f"👤 *Paciente:* {patient.full_name} ({patient.document_id})\n"
             f"{extra_info}"
             f"📋 *Estudio/Motivo:* {appt.symptoms_notes}\n\n"
@@ -212,12 +343,13 @@ async def show_patient_appointments(db: Session, sender: str):
         for appt in upcoming[:10]:
             local_start = appt.start_time.astimezone(TZ)
             date_lbl = format_date_es(local_start.date())
-            time_lbl = local_start.strftime("%I:%M %p")
-            lines.append(f"• {date_lbl} a las {time_lbl} — {appt.doctor.full_name}")
+            walk_in = is_walk_in_doctor(appt.doctor)
+            time_lbl = "Orden llegada" if walk_in else local_start.strftime("%I:%M %p")
+            lines.append(f"• {date_lbl} ({time_lbl}) — {appt.doctor.full_name}")
             rows.append(
                 {
                     "id": f"cancel_appt_{appt.id}",
-                    "title": f"❌ {date_lbl} {time_lbl}",
+                    "title": f"❌ {date_lbl} ({time_lbl})",
                     "description": f"Cancelar con {appt.doctor.full_name}",
                 }
             )
@@ -244,7 +376,17 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             "Por favor, *acude de inmediato al servicio de urgencias* más cercano o comunícate con emergencias.\n\n"
             "Este canal automático es únicamente para consultas programadas.",
         )
-        # 4A. INTERCEPTOR DE CONFIRMACIÓN DE ASISTENCIA (RECORDATORIO 48H)
+        if SECRETARY_PHONE:
+            await send_text(
+                SECRETARY_PHONE,
+                f"🚨 *ALERTA DE URGENCIA EN BOT*\nEl número +{sender} reportó síntomas de alerta:\n\"{user_input}\"",
+            )
+        return
+
+    session = get_or_create_session(db, sender)
+    step = session.current_step
+
+    # 1B. INTERCEPTOR DE CONFIRMACIÓN DE ASISTENCIA (RECORDATORIO 48H)
     if action_id and action_id.startswith("confirm_appt_"):
         appt_id = int(action_id.replace("confirm_appt_", ""))
         appt = (
@@ -274,27 +416,24 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         db.commit()
 
         local_start = appt.start_time.astimezone(TZ)
+        walk_in = is_walk_in_doctor(appt.doctor)
+        schedule_msg = (
+            "de *8:30 AM a 12:00 PM (por orden de llegada)*"
+            if walk_in
+            else f"a las *{local_start.strftime('%I:%M %p')}*"
+        )
         await send_buttons(
             sender,
             "✅ *¡Asistencia Validada!*\n\n"
             f"Muchas gracias *{appt.patient.full_name}*. Tu turno del *{format_date_es(local_start.date())}* "
-            f"a las *{local_start.strftime('%I:%M %p')}* con *{appt.doctor.full_name}* está confirmado.\n\n"
-            "📌 Te esperamos 15 minutos antes en la Policlínica San Felipe, Consultorio 5.",
+            f"{schedule_msg} con *{appt.doctor.full_name}* está confirmado.\n\n"
+            "📌 Te esperamos en la Policlínica San Felipe, Consultorio 5.",
             [
                 {"id": "info_preparacion", "title": "Ver Preparación"},
                 {"id": "menu_home", "title": "Menú Principal"},
             ],
         )
         return
-        if SECRETARY_PHONE:
-            await send_text(
-                SECRETARY_PHONE,
-                f"🚨 *ALERTA DE URGENCIA EN BOT*\nEl número +{sender} reportó síntomas de alerta:\n\"{user_input}\"",
-            )
-        return
-
-    session = get_or_create_session(db, sender)
-    step = session.current_step
 
     # 2. INTERCEPTOR DE REINICIO / MENÚ PRINCIPAL
     if action_id == "menu_home" or (clean_text in RESET_KEYWORDS and not action_id):
@@ -322,7 +461,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             await send_text(sender, doc_cfg["full_card"])
         await send_buttons(
             sender,
-            f"{CLINIC_LOCATION_TEXT}\n\n¿Deseas agendar alguno de estos estudios o ver los requisitos de preparación?",
+            f"{CLINIC_LOCATION_TEXT}\n\n💳 _Recuerda que no contamos con punto de venta (aceptamos Pago Móvil, Transferencia y Efectivo)._\n\n¿Deseas agendar alguno de estos estudios o ver los requisitos de preparación?",
             [
                 {"id": "menu_agendar", "title": "Agendar Cita"},
                 {"id": "info_preparacion", "title": "Ver Preparación"},
@@ -360,11 +499,16 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         db.commit()
 
         local_start = appt.start_time.astimezone(TZ)
+        walk_in = is_walk_in_doctor(appt.doctor)
+        when_lbl = (
+            f"*{format_date_es(local_start.date())}* (orden de llegada)"
+            if walk_in
+            else f"*{format_date_es(local_start.date())}* a las *{local_start.strftime('%I:%M %p')}*"
+        )
         await send_buttons(
             sender,
             "🗑️ *Cita Cancelada*\n\n"
-            f"Se ha liberado tu turno del *{format_date_es(local_start.date())}* a las *{local_start.strftime('%I:%M %p')}* "
-            f"con *{appt.doctor.full_name}*.\n\n"
+            f"Se ha liberado tu cupo del {when_lbl} con *{appt.doctor.full_name}*.\n\n"
             "¿Qué deseas hacer ahora?",
             [
                 {"id": "menu_agendar", "title": "Agendar Nueva Cita"},
@@ -387,9 +531,10 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             summary_text = (
                 f"{CLINIC_LOCATION_TEXT}\n\n"
                 "👨‍⚕️ *Nuestros Especialistas:*\n"
-                "• *Dra. Damiana Arrieche* _(Cardiología Clínica)_: Consulta + EKG (50$), Ecocardiograma TT (50$), Holter (50$), MAPA (50$).\n"
-                "• *Dr. Gabriel Arrieche* _(Cirugía Cardiovascular)_: Consulta (40$), Ecodoppler Carotídeo y Arterial/Venoso (40$ c/u).\n"
-                "• *Dra. Itziar Zorroza* _(Imagenología)_: Eco Pulmonar y Rodilla (30$), Eco Abdominal, Renal, Tiroideo, Pélvico, Testicular y Partes Blandas (20$).\n\n"
+                "• *Dra. Damiana Arrieche* _(Cardiología Clínica)_: Consulta + EKG (50$), Ecocardiograma TT (50$), Consulta + Eco TT (100$), Holter (50$), MAPA (50$).\n"
+                "• *Dr. Gabriel Arrieche* _(Cirugía Cardiovascular — Lun 8:30 AM orden de llegada)_: Consulta (40$), Ecodoppler Carotídeo y Arterial/Venoso (40$ c/u).\n"
+                "• *Dra. Itziar Zorroza* _(Imagenología — Lun 8:30 AM orden de llegada)_: Eco Pulmonar y Rodilla (30$), Eco Abdominal, Renal, Tiroideo, Pélvico, Testicular y Partes Blandas (20$).\n\n"
+                "💳 _Nota: No contamos con punto de venta._\n"
                 "Selecciona una opción para ver el detalle completo o agendar:"
             )
             await send_buttons(
@@ -442,49 +587,76 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
 
         ctx["doctor_id"] = doc.id
         ctx["doctor_label"] = doc.full_name
+        ctx["is_walk_in"] = is_walk_in_doctor(doc)
 
         card_text = get_doctor_card_by_name(doc.full_name)
         if card_text:
             await send_text(sender, card_text)
 
-        today = datetime.now(TZ).date()
-        available_dates = []
-        for offset in range(0, 22):
-            candidate = today + timedelta(days=offset)
-            slots = get_valid_slots_for_date(doc, candidate)
-            if slots:
-                available_dates.append(candidate)
-            if len(available_dates) >= 7:
-                break
-
-        if not available_dates:
-            update_session(db, session, "MENU", {})
-            await send_text(sender, "Lo sentimos, no hay cupos disponibles en los próximos días. Escribe *Menu* para volver.")
+        # Si es la Dra. Damiana Arrieche, primero seleccionamos el estudio para saber si ocupa 30 o 60 min
+        if "damiana" in doc.full_name.lower():
+            service_rows = [
+                {
+                    "id": srv["id"],
+                    "title": srv["title"],
+                    "description": srv["description"],
+                }
+                for srv in DAMIANA_SERVICES
+            ]
+            service_rows.append(
+                {
+                    "id": "back_to_doctors",
+                    "title": "⬅️ Cambiar de Doctor",
+                    "description": "Volver a la lista de especialistas",
+                }
+            )
+            update_session(db, session, "SELECT_DAMIANA_SERVICE", ctx)
+            await send_list(
+                sender,
+                "🩺 *Motivo de Consulta / Estudio*\n\n"
+                "Selecciona el estudio que deseas realizarte con la *Dra. Damiana Arrieche* _(si eliges Consulta + Eco TT reservaremos 1 hora completa)_:",
+                "Elegir Estudio",
+                "Estudios Dra. Damiana",
+                service_rows,
+            )
             return
 
-        date_rows = [
-            {
-                "id": f"date_{d.isoformat()}",
-                "title": f"Hoy ({format_date_es(d)})" if d == today else format_date_es(d),
-                "description": f"Turnos disponibles ({d.strftime('%d/%m/%Y')})",
-            }
-            for d in available_dates
-        ]
-        date_rows.append(
-            {
-                "id": "back_to_doctors",
-                "title": "⬅️ Cambiar de Doctor",
-                "description": "Ver los servicios y precios de otro especialista",
-            }
-        )
-        update_session(db, session, "SELECT_DATE", ctx)
-        await send_list(
-            sender,
-            f"📅 *Paso 2 de 5: Fecha*\nEspecialista: *{ctx['doctor_label']}*\n\nRevisa sus estudios y tarifas arriba ⬆️ y elige el día para tu cita:",
-            "Ver Fechas",
-            "Fechas Disponibles",
-            date_rows,
-        )
+        # Para Dr. Gabriel e Itziar pasamos directo a elegir el lunes disponible
+        await send_date_selector_for_doctor(db, session, sender, doc, ctx)
+
+    elif step == "SELECT_DAMIANA_SERVICE":
+        if action_id == "back_to_doctors":
+            await send_doctor_selector(db, session, sender)
+            return
+
+        selected_srv = next((s for s in DAMIANA_SERVICES if s["id"] == action_id), None)
+        if not selected_srv:
+            await send_text(sender, "Por favor selecciona una opción de la lista o escribe *Menu* para reiniciar.")
+            return
+
+        doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
+        ctx["duration_minutes"] = selected_srv["duration_minutes"]
+
+        if selected_srv["id"] == "dam_otro":
+            update_session(db, session, "ASK_DAMIANA_OTHER_REASON", ctx)
+            await send_text(
+                sender,
+                "✍️ Por favor escribe brevemente el *motivo de tu consulta o estudio*:",
+            )
+            return
+
+        ctx["preselected_symptoms"] = selected_srv["label"]
+        await send_date_selector_for_doctor(db, session, sender, doc, ctx)
+
+    elif step == "ASK_DAMIANA_OTHER_REASON":
+        if len(user_input.strip()) < 3:
+            await send_text(sender, "Por favor escribe un motivo válido (ej. Evaluación preoperatoria, revisión de exámenes):")
+            return
+
+        ctx["preselected_symptoms"] = user_input.strip()
+        ctx["duration_minutes"] = 30
+        doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
+        await send_date_selector_for_doctor(db, session, sender, doc, ctx)
 
     elif step == "SELECT_DATE":
         if action_id == "back_to_doctors":
@@ -500,25 +672,59 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         ctx["selected_date"] = chosen_date_str
 
         doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
-        slots = get_valid_slots_for_date(doc, chosen_date) if doc else []
+        if not doc:
+            await send_text(sender, "Especialista no encontrado. Escribe *Menu* para reiniciar.")
+            return
+
+        # FLUJO ESPECIAL PARA DOCTORES 2 Y 3 (LUNES POR ORDEN DE LLEGADA, MÁX. 10 CUPOS)
+        if is_walk_in_doctor(doc):
+            remaining = get_walk_in_remaining_spots(db, doc, chosen_date)
+            if remaining <= 0:
+                update_session(db, session, "MENU", {})
+                await send_text(
+                    sender,
+                    "⚠️ Lo sentimos, ya se completaron los 10 cupos para ese lunes. Escribe *Menu* para elegir otro lunes.",
+                )
+                return
+
+            max_spots = get_walk_in_max_per_day(doc)
+            turn_number = (max_spots - remaining) + 1
+            ctx["resolved_doctor_id"] = doc.id
+            ctx["selected_time"] = "08:30"
+            ctx["walk_in_turn_number"] = turn_number
+
+            update_session(db, session, "ASK_NAME", ctx)
+            await send_text(
+                sender,
+                f"✅ Cupo disponible para el *{format_date_es(chosen_date)}* _(Quedan {remaining} de {max_spots} cupos)_.\n"
+                "🕒 *Horario:* 8:30 AM a 12:00 PM *(por estricto orden de llegada)*.\n\n"
+                "📝 *Paso 3 de 5: Datos del Paciente*\n"
+                "Por favor escribe tu *Nombre y Apellido* completo:",
+            )
+            return
+
+        # FLUJO POR HORA EXACTA (DRA. DAMIANA ARRIECHE)
+        req_duration = ctx.get("duration_minutes") or doc.slot_duration_minutes
+        slots = get_valid_slots_for_date(doc, chosen_date, required_duration_minutes=req_duration)
 
         if not slots:
-            await send_text(sender, "Ese día ya no tiene horas disponibles. Escribe *Menu* para elegir otra fecha.")
+            await send_text(sender, "Ese día ya no tiene horas disponibles para la duración de ese estudio. Escribe *Menu* para elegir otra fecha.")
             update_session(db, session, "MENU", {})
             return
 
+        duration_note = " (Bloque de 1 hora)" if req_duration == 60 else ""
         time_rows = [
             {
                 "id": f"slot_{t}_{doc.id}",
                 "title": f"🕒 {format_time_12h(t)}",
-                "description": doc.full_name,
+                "description": f"{doc.full_name}{duration_note}",
             }
             for t in slots[:10]
         ]
         update_session(db, session, "SELECT_TIME", ctx)
         await send_list(
             sender,
-            f"⏰ *Paso 3 de 5: Hora*\nFecha: *{format_date_es(chosen_date)}*\n\nSelecciona la hora de tu cita:",
+            f"⏰ *Paso 3 de 5: Hora*\nFecha: *{format_date_es(chosen_date)}*{duration_note}\n\nSelecciona la hora de tu cita:",
             "Ver Horas",
             "Horarios Libres",
             time_rows,
@@ -597,35 +803,128 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         else:
             ctx["visit_type"] = "PRIMERA_VEZ"
 
+        # Si ya elegimos el estudio al principio (Dra. Damiana), saltamos directo a Forma de Pago
+        if ctx.get("preselected_symptoms"):
+            ctx["symptoms"] = ctx["preselected_symptoms"]
+            update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
+            await send_buttons(
+                sender,
+                "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
+                "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
+                [
+                    {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+                    {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
+                    {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+                ],
+            )
+            return
+
         update_session(db, session, "ASK_SYMPTOMS", ctx)
         await send_text(
             sender,
             "📋 *Paso 5 de 5: Estudio o Motivo*\n\n"
-            "Escribe qué estudio o consulta te vas a realizar (ej. *Consulta + EKG, Eco Doppler Carotídeo, Holter, Eco Abdominal, Chequeo preoperatorio*):",
+            "Escribe qué estudio o consulta te vas a realizar (ej. *Eco Doppler Carotídeo, Consulta Cardiovascular, Eco Abdominal, Eco Renal*):",
         )
 
     elif step == "ASK_SYMPTOMS":
-        ensure_patient_extra_columns(db)
-        symptoms = user_input.strip()
-        doctor = db.query(Doctor).filter(Doctor.id == ctx["resolved_doctor_id"]).first()
-        chosen_date = date.fromisoformat(ctx["selected_date"])
-        time_str = ctx["selected_time"]
+        if len(user_input.strip()) < 3:
+            await send_text(sender, "Por favor escribe qué estudio o consulta deseas realizarte:")
+            return
 
-        still_free = get_valid_slots_for_date(doctor, chosen_date)
-        if time_str not in still_free:
-            update_session(db, session, "MENU", {})
-            await send_text(
+        ctx["symptoms"] = user_input.strip()
+        update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
+        await send_buttons(
+            sender,
+            "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
+            "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
+            [
+                {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+                {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
+                {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+            ],
+        )
+
+    elif step == "ASK_PAYMENT_METHOD":
+        if action_id == "pay_PAGO_MOVIL" or "movil" in clean_text or "móvil" in clean_text:
+            pay_key = "PAGO_MOVIL"
+            pay_label = "Pago Móvil"
+        elif action_id == "pay_TRANSFERENCIA" or "transferencia" in clean_text:
+            pay_key = "TRANSFERENCIA"
+            pay_label = "Transferencia Bancaria"
+        elif action_id == "pay_EFECTIVO" or "efectivo" in clean_text or "dolar" in clean_text or "dólar" in clean_text:
+            pay_key = "EFECTIVO"
+            pay_label = "Efectivo ($)"
+        else:
+            await send_buttons(
                 sender,
-                "⚠️ Lo sentimos, ese turno acaba de ser ocupado hace unos segundos. Por favor escribe *Menu* para seleccionar otro horario.",
+                "Por favor pulsa uno de los botones para seleccionar tu *Forma de Pago* _(no contamos con punto de venta)_:",
+                [
+                    {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+                    {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
+                    {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+                ],
             )
             return
 
-        hour, minute = map(int, time_str.split(":"))
-        start_dt = datetime.combine(chosen_date, datetime.min.time().replace(hour=hour, minute=minute), tzinfo=TZ)
-        end_dt = start_dt + timedelta(minutes=doctor.slot_duration_minutes)
+        # Enviamos primero los datos bancarios / instrucciones correspondientes al método elegido
+        await send_text(sender, PAYMENT_METHODS_INFO[pay_key])
+
+        ensure_patient_extra_columns(db)
+        symptoms = ctx.get("symptoms") or ctx.get("preselected_symptoms") or "Consulta"
+        doctor = db.query(Doctor).filter(Doctor.id == ctx["resolved_doctor_id"]).first()
+        chosen_date = date.fromisoformat(ctx["selected_date"])
+        walk_in = is_walk_in_doctor(doctor)
 
         secondary_phone = ctx.get("secondary_phone", "No indicado")
         patient_address = ctx.get("patient_address", "No indicada")
+        symptoms_with_payment = f"{symptoms} | Pago: {pay_label}"
+
+        if walk_in:
+            remaining = get_walk_in_remaining_spots(db, doctor, chosen_date)
+            if remaining <= 0:
+                update_session(db, session, "MENU", {})
+                await send_text(
+                    sender,
+                    "⚠️ Lo sentimos, el último cupo para ese lunes acaba de ocuparse. Escribe *Menu* para elegir otra fecha.",
+                )
+                return
+
+            max_spots = get_walk_in_max_per_day(doctor)
+            booked_now = max_spots - remaining
+            turn_num = booked_now + 1
+
+            # Escalonamos cada evento 20 min dentro del bloque 8:30 AM - 12:00 PM en Google Calendar
+            # para que se vean ordenados del #1 al #10 sin superponerse visualmente
+            base_start = datetime.combine(chosen_date, time(8, 30), tzinfo=TZ)
+            start_dt = base_start + timedelta(minutes=booked_now * 20)
+            end_dt = start_dt + timedelta(minutes=20)
+
+            cal_summary = f"Orden de llegada (#{turn_num}/{max_spots}) - {ctx['patient_name']}"
+            schedule_confirm_line = (
+                f"🕒 *Horario:* 8:30 AM a 12:00 PM *(Por orden de llegada — Cupo #{turn_num} de {max_spots})*\n"
+            )
+        else:
+            time_str = ctx["selected_time"]
+            req_duration = ctx.get("duration_minutes") or doctor.slot_duration_minutes
+
+            still_free = get_valid_slots_for_date(
+                doctor, chosen_date, required_duration_minutes=req_duration
+            )
+            if time_str not in still_free:
+                update_session(db, session, "MENU", {})
+                await send_text(
+                    sender,
+                    "⚠️ Lo sentimos, ese horario acaba de ser ocupado hace unos segundos. Por favor escribe *Menu* para seleccionar otro turno.",
+                )
+                return
+
+            hour, minute = map(int, time_str.split(":"))
+            start_dt = datetime.combine(chosen_date, time(hour, minute), tzinfo=TZ)
+            end_dt = start_dt + timedelta(minutes=req_duration)
+
+            cal_summary = None
+            duration_tag = " (1 hora)" if req_duration == 60 else ""
+            schedule_confirm_line = f"🕒 *Hora:* {format_time_12h(time_str)}{duration_tag}\n"
 
         google_event_id = create_calendar_event(
             calendar_id=doctor.google_calendar_id,
@@ -634,63 +933,10 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             patient_doc=ctx["patient_doc"],
             patient_phone=f"{sender} | Alt: {secondary_phone}",
             visit_type=ctx["visit_type"],
-            symptoms=f"{symptoms} | Domicilio: {patient_address}",
+            symptoms=f"{symptoms_with_payment} | Domicilio: {patient_address}",
             start_dt=start_dt,
             end_dt=end_dt,
+            custom_summary=cal_summary,
         )
 
-        patient = db.query(Patient).filter(Patient.phone_number == sender).first()
-        if not patient:
-            patient = Patient(
-                phone_number=sender,
-                full_name=ctx["patient_name"],
-                document_id=ctx["patient_doc"],
-                secondary_phone=secondary_phone,
-                address=patient_address,
-            )
-            db.add(patient)
-            db.commit()
-            db.refresh(patient)
-        else:
-            patient.full_name = ctx["patient_name"]
-            patient.document_id = ctx["patient_doc"]
-            patient.secondary_phone = secondary_phone
-            patient.address = patient_address
-            db.commit()
-
-        appointment = Appointment(
-            doctor_id=doctor.id,
-            patient_id=patient.id,
-            start_time=start_dt,
-            end_time=end_dt,
-            visit_type=ctx["visit_type"],
-            symptoms_notes=symptoms,
-            status="CONFIRMED",
-            google_event_id=google_event_id,
-        )
-        db.add(appointment)
-        db.commit()
-
-        update_session(db, session, "MENU", {})
-
-        confirmation = (
-            "✅ *¡CITA CONFIRMADA!*\n\n"
-            f"👨‍⚕️ *Especialista:* {doctor.full_name}\n"
-            f"📅 *Fecha:* {format_date_es(chosen_date)} ({chosen_date.strftime('%d/%m/%Y')})\n"
-            f"🕒 *Hora:* {format_time_12h(time_str)}\n"
-            f"👤 *Paciente:* {ctx['patient_name']} ({ctx['patient_doc']})\n"
-            f"📞 *Tel. Alternativo:* {secondary_phone}\n"
-            f"🏠 *Domicilio:* {patient_address}\n"
-            f"📋 *Estudio/Motivo:* {symptoms}\n"
-            f"📍 *Lugar:* Policlínica San Felipe, Av. 9 con calle 8, Consultorio 5.\n\n"
-            "📌 *Recordatorio:* Llega 15 minutos antes con tu cédula y estudios previos."
-        )
-        await send_buttons(
-            sender,
-            confirmation,
-            [
-                {"id": "info_preparacion", "title": "Ver Preparación"},
-                {"id": "menu_mis_citas", "title": "Mis Citas"},
-                {"id": "menu_home", "title": "Menú Principal"},
-            ],
-        )
+        patient = db.query(Patient

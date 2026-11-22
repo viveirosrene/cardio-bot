@@ -5,6 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import Appointment
+from app.clinic_catalog import get_doctor_catalog_cfg
 from app.whatsapp_service import send_buttons
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/Caracas"))
@@ -22,8 +23,8 @@ def ensure_appointment_reminder_columns(db: Session):
 
 async def send_48h_appointment_reminders(db: Session) -> int:
     """
-    Busca citas agendadas para dentro de 2 días (ej. hoy 21 para citas del 23)
-    a las que aún no se les haya enviado recordatorio, y pide confirmación.
+    Busca citas agendadas para dentro de 2 días a las que aún no se les haya enviado
+    recordatorio, y pide confirmación de asistencia.
     """
     ensure_appointment_reminder_columns(db)
 
@@ -55,14 +56,21 @@ async def send_48h_appointment_reminders(db: Session) -> int:
             continue
 
         date_lbl = f"{DAYS_ES[local_start.weekday()]} {local_start.day:02d} {MONTHS_ES[local_start.month - 1]}"
-        time_lbl = local_start.strftime("%I:%M %p")
+        doc_cfg = get_doctor_catalog_cfg(appt.doctor.full_name)
+        is_walk_in = doc_cfg.get("booking_mode") == "WALK_IN"
+
+        schedule_line = (
+            "🕒 *Horario:* 8:30 AM a 12:00 PM *(Por orden de llegada)*\n"
+            if is_walk_in
+            else f"🕒 *Hora:* {local_start.strftime('%I:%M %p')}\n"
+        )
 
         msg = (
             "⏰ *Recordatorio de Cita — Policlínica San Felipe*\n\n"
             f"Hola *{appt.patient.full_name}*, te recordamos que tienes una cita programada en *48 horas*:\n\n"
             f"👨‍⚕️ *Especialista:* {appt.doctor.full_name}\n"
             f"📅 *Fecha:* {date_lbl} ({local_start.strftime('%d/%m/%Y')})\n"
-            f"🕒 *Hora:* {time_lbl}\n"
+            f"{schedule_line}"
             f"📋 *Estudio/Motivo:* {appt.symptoms_notes}\n\n"
             "Por favor confírmanos si asistirás para mantener reservado tu turno:"
         )

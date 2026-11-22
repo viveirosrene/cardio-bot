@@ -33,15 +33,19 @@ def get_available_slots(
     target_date: datetime.date,
     working_hours: dict,
     slot_minutes: int = 30,
+    required_duration_minutes: int | None = None,
 ) -> list[str]:
     """
-    Devuelve horas libres en formato 24h ['08:30', '15:00', ...] para una fecha,
-    soportando uno o varios bloques horarios (turnos partidos) en el mismo día.
+    Devuelve horas libres en formato 24h ['08:30', '15:00', ...] para una fecha.
+    Si required_duration_minutes es 60 (ej. Consulta + Eco TT), verifica que toda la hora
+    completa esté libre sin solaparse con eventos existentes ni salirse del bloque horario.
     """
     weekday_key = str(target_date.weekday())  # '0'=Lunes ... '6'=Domingo
     day_blocks = working_hours.get(weekday_key, [])
     if not day_blocks:
         return []
+
+    needed_minutes = required_duration_minutes or slot_minutes
 
     block_ranges = []
     for block in day_blocks:
@@ -74,12 +78,13 @@ def get_available_slots(
     ]
 
     available = []
-    delta = timedelta(minutes=slot_minutes)
+    step_delta = timedelta(minutes=slot_minutes)
+    needed_delta = timedelta(minutes=needed_minutes)
 
     for block_start, block_end in block_ranges:
         cursor = block_start
-        while cursor + delta <= block_end:
-            slot_end = cursor + delta
+        while cursor + needed_delta <= block_end:
+            slot_end = cursor + needed_delta
             if cursor > now + timedelta(minutes=15):
                 is_busy = any(
                     cursor < b_end and slot_end > b_start
@@ -87,7 +92,7 @@ def get_available_slots(
                 )
                 if not is_busy:
                     available.append(cursor.strftime("%H:%M"))
-            cursor = slot_end
+            cursor = cursor + step_delta
 
     return available
 
@@ -102,6 +107,7 @@ def create_calendar_event(
     symptoms: str,
     start_dt: datetime,
     end_dt: datetime,
+    custom_summary: str | None = None,
 ) -> str:
     """Crea la cita en Google Calendar y devuelve el event_id."""
     service = get_calendar_service()
@@ -112,12 +118,12 @@ def create_calendar_event(
         f"• Cédula / ID: {patient_doc}\n"
         f"• Teléfono: +{patient_phone}\n"
         f"• Tipo de consulta: {visit_type}\n"
-        f"• Motivo / Síntomas: {symptoms}\n"
+        f"• Motivo / Estudio: {symptoms}\n"
         f"• Especialista: {doctor_name}"
     )
 
     event_body = {
-        "summary": f"Cita Cardiología - {patient_name} ({visit_type})",
+        "summary": custom_summary or f"Cita Cardiología - {patient_name} ({visit_type})",
         "description": description,
         "start": {"dateTime": start_dt.isoformat(), "timeZone": TIMEZONE_STR},
         "end": {"dateTime": end_dt.isoformat(), "timeZone": TIMEZONE_STR},

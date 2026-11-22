@@ -8,11 +8,83 @@ CLINIC_LOCATION_TEXT = (
     "🗺️ *Maps:* https://maps.google.com/?q=Policlinica+San+Felipe+Yaracuy"
 )
 
+# ⚠️ REEMPLAZA ESTOS DATOS CUANDO LOS DOCTORES TE PASEN LAS CUENTAS DEFINITIVAS
+PAYMENT_METHODS_INFO = {
+    "PAGO_MOVIL": (
+        "📲 *Datos para Pago Móvil (Tasa BCV del día):*\n"
+        "• *Banco:* [Por definir — Ej. Banesco / Mercantil]\n"
+        "• *Teléfono:* [04XX-XXXXXXX]\n"
+        "• *Cédula / RIF:* [V-XXXXXXXX]\n"
+        "• *Titular:* [Nombre del Titular]\n\n"
+        "_(💡 Puedes realizar el pago el día de tu consulta o enviarnos el comprobante al llegar al consultorio)_."
+    ),
+    "TRANSFERENCIA": (
+        "🏦 *Datos para Transferencia Bancaria (Tasa BCV del día):*\n"
+        "• *Banco:* [Por definir — Ej. Banesco / Mercantil]\n"
+        "• *Cuenta Corriente:* [01XX-XXXX-XX-XXXXXXXXXX]\n"
+        "• *Titular:* [Nombre del Titular]\n"
+        "• *Cédula / RIF:* [V-XXXXXXXX]\n\n"
+        "_(💡 Puedes realizar la transferencia el día de tu consulta o mostrar el comprobante al llegar al consultorio)_."
+    ),
+    "EFECTIVO": (
+        "💵 *Pago en Efectivo ($):*\n"
+        "• Puedes cancelar directamente en divisas en efectivo al llegar al *Consultorio 5* (se recomienda traer monto exacto o billetes en buen estado)."
+    ),
+}
+
+# Opciones de estudio/motivo para la Dra. Damiana Arrieche (duration_minutes define si bloquea 30 o 60 min)
+DAMIANA_SERVICES = [
+    {
+        "id": "dam_cons_ekg",
+        "title": "Consulta + EKG (50$)",
+        "description": "Duración: 30 min | Incluye interrogatorio y electrocardiograma",
+        "label": "Consulta Cardiológica + EKG (50$)",
+        "duration_minutes": 30,
+    },
+    {
+        "id": "dam_eco_tt",
+        "title": "Ecocardiograma TT (50$)",
+        "description": "Duración: 30 min | Doppler color, entrega inmediata",
+        "label": "Ecocardiograma Transtorácico (50$)",
+        "duration_minutes": 30,
+    },
+    {
+        "id": "dam_cons_eco",
+        "title": "Consulta + Eco TT (100$)",
+        "description": "Duración: 1 hora (2 bloques) | Consulta, EKG y Ecocardiograma",
+        "label": "Consulta + EKG + Ecocardiograma TT (100$)",
+        "duration_minutes": 60,
+    },
+    {
+        "id": "dam_holter",
+        "title": "Holter de Ritmo (50$)",
+        "description": "Duración: 30 min | Monitoreo 24h, incluye pilas",
+        "label": "Holter de Ritmo (50$)",
+        "duration_minutes": 30,
+    },
+    {
+        "id": "dam_mapa",
+        "title": "MAPA de Tensión (50$)",
+        "description": "Duración: 30 min | Monitoreo 24h, incluye pilas",
+        "label": "MAPA (50$)",
+        "duration_minutes": 30,
+    },
+    {
+        "id": "dam_otro",
+        "title": "Otro estudio / motivo",
+        "description": "Duración: 30 min | Escribir motivo manualmente",
+        "label": "Otro",
+        "duration_minutes": 30,
+    },
+]
+
 DOCTORS_CATALOG = [
     {
         "full_name": "Dra. Damiana Arrieche",
         "short_desc": "Cardiología Clínica | Consulta+EKG 50$, EcoTT, Holter, MAPA",
         "slot_duration_minutes": 30,
+        "booking_mode": "HOURLY",
+        "max_patients_per_day": None,
         "working_hours": {
             "0": [{"start": "15:00", "end": "19:00"}],  # Lunes 3pm - 7pm
             "1": [{"start": "09:00", "end": "13:00"}],  # Martes 9am - 1pm
@@ -26,44 +98,48 @@ DOCTORS_CATALOG = [
             "👩‍⚕️ *Dra. Damiana Arrieche Ortega*\n"
             "🩺 _Cardiólogo Clínico_ | Consultorio 5\n"
             "🕒 *Horario:* Lun 3:00 PM - 7:00 PM | Mar y Jue 9:00 AM - 1:00 PM | Mié 9:00 AM - 12:00 PM y 3:00 PM - 5:00 PM _(Viernes no labora)_\n\n"
-            "💵 *Servicios y Tarifas (BCV):*\n"
+            "💵 *Servicios y Tarifas (BCV — No contamos con punto de venta):*\n"
             "• *Consulta Cardiológica:* *50$* _(incluye interrogatorio, examen físico, Electrocardiograma/EKG, revisión de estudios y plan terapéutico)_.\n"
             "• *Ecocardiograma Transtorácico y Doppler color:* *50$* _(evalúa anatomía del corazón, entrega inmediata, sin preparación)_.\n"
-            "• *Combo Consulta + Ecocardiograma TT:* *100$* _(el mismo día, debe indicarlo al agendar)_.\n"
+            "• *Consulta + Ecocardiograma TT:* *100$* _(el mismo día, requiere 1 hora de consulta)_.\n"
             "• *Holter de Ritmo:* *50$* _(evalúa arritmias, incluye pilas, informe impreso en 2 a 3 días hábiles)_.\n"
             "• *MAPA:* *50$* _(evalúa tensión arterial, incluye pilas, informe impreso en 2 a 3 días hábiles)_."
         ),
     },
     {
         "full_name": "Dr. Gabriel Arrieche",
-        "short_desc": "Cirugía Cardiovascular | Consulta 40$, Ecodoppler Vascular",
-        "slot_duration_minutes": 30,
+        "short_desc": "Cirugía Cardiovascular | Lun 8:30 AM (Orden de llegada)",
+        "slot_duration_minutes": 20,
+        "booking_mode": "WALK_IN",
+        "max_patients_per_day": 10,
         "working_hours": {
             "0": [{"start": "08:30", "end": "12:00"}],  # Lunes 8:30am - 12pm
         },
         "full_card": (
             "👨‍⚕️ *Dr. Gabriel Arrieche*\n"
             "🩺 _Cirujano Cardiovascular_ | Consultorio 5\n"
-            "🕒 *Horario:* Lunes de 8:30 AM a 12:00 PM\n\n"
-            "💵 *Servicios y Tarifas (BCV — Informe inmediato):*\n"
+            "🕒 *Horario:* Lunes de 8:30 AM a 12:00 PM _(Atención por orden de llegada — Máx. 10 pacientes por día)_\n\n"
+            "💵 *Servicios y Tarifas (BCV — Informe inmediato | No contamos con punto de venta):*\n"
             "• *Consulta Cirugía Cardiovascular:* *40$*\n"
             "• *Ecodoppler Carotídeo:* *40$* _(evalúa arterias del cuello)_.\n"
             "• *Ecodoppler Arterial o Venoso:* *40$ c/u* _(miembros superiores o inferiores)_.\n"
-            "• *Combo Consulta + Ecodoppler:* *80$*"
+            "• *Consulta + Ecodoppler:* *80$*"
         ),
     },
     {
         "full_name": "Dra. Itziar Zorroza",
-        "short_desc": "Imagenología | Ecos: Abdominal, Renal, Tiroideo, Rodilla...",
-        "slot_duration_minutes": 30,
+        "short_desc": "Imagenología | Lun 8:30 AM (Orden de llegada)",
+        "slot_duration_minutes": 20,
+        "booking_mode": "WALK_IN",
+        "max_patients_per_day": 10,
         "working_hours": {
             "0": [{"start": "08:30", "end": "12:00"}],  # Lunes 8:30am - 12pm
         },
         "full_card": (
             "👩‍⚕️ *Dra. Itziar Zorroza*\n"
             "🩺 _Imagenólogo / Ecografista_ | Consultorio 5\n"
-            "🕒 *Horario:* Lunes de 8:30 AM a 12:00 PM\n\n"
-            "💵 *Estudios Ecográficos y Tarifas (BCV):*\n"
+            "🕒 *Horario:* Lunes de 8:30 AM a 12:00 PM _(Atención por orden de llegada — Máx. 10 pacientes por día)_\n\n"
+            "💵 *Estudios Ecográficos y Tarifas (BCV — No contamos con punto de venta):*\n"
             "• *Eco Pulmonar:* *30$*\n"
             "• *Eco de Rodilla:* *30$*\n"
             "• *Eco Tiroideo:* *20$*\n"
@@ -99,3 +175,10 @@ def get_doctor_card_by_name(full_name: str) -> str:
         if item["full_name"].lower() == full_name.lower():
             return item["full_card"]
     return ""
+
+
+def get_doctor_catalog_cfg(full_name: str) -> dict:
+    for item in DOCTORS_CATALOG:
+        if item["full_name"].lower() == full_name.lower():
+            return item
+    return {}
