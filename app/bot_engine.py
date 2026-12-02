@@ -23,7 +23,15 @@ from app.calendar_service import (
 )
 from app.ai_service import ask_clinic_ai
 from app.bcv_service import get_bcv_usd_rate, format_bs
-from app.whatsapp_service import send_text, send_buttons, send_list
+from app.whatsapp_service import send_text, send_buttons, send_list, send_document
+from app.report_service import (
+    get_authorized_report_role,
+    get_walk_in_doctors,
+    get_upcoming_mondays,
+    get_walk_in_report_rows,
+    build_patients_pdf,
+    build_patients_excel,
+)
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/Caracas"))
 SECRETARY_PHONE = os.getenv("SECRETARY_PHONE", "")
@@ -52,6 +60,14 @@ RESET_KEYWORDS = [
     "buenos días",
     "buenas tardes",
     "buenas noches",
+]
+
+REPORT_KEYWORDS = [
+    "reporte",
+    "reportes",
+    "pacientes",
+    "lista de pacientes",
+    "listado",
 ]
 
 DAYS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
@@ -157,6 +173,28 @@ def update_session(db: Session, session: ChatSession, step: str, data: dict | No
         session.context_data = data
         flag_modified(session, "context_data")
     db.commit()
+
+
+async def send_report_date_buttons(sender: str, doc: Doctor):
+    mondays = get_upcoming_mondays()
+    today = datetime.now(TZ).date()
+    buttons = []
+    for m_date in mondays[:2]:
+        prefix = "Hoy " if m_date == today else ""
+        buttons.append(
+            {
+                "id": f"rep_date_{doc.id}_{m_date.isoformat()}",
+                "title": f"{prefix}{format_date_es(m_date)}"[:20],
+            }
+        )
+    buttons.append({"id": "menu_home", "title": "Menú Principal"})
+    await send_buttons(
+        sender,
+        f"📊 *Reporte de Pacientes (PDF y Excel)*\n"
+        f"👨‍⚕️ *Especialista:* {doc.full_name}\n\n"
+        "Selecciona el lunes que deseas descargar:",
+        buttons,
+    )
 
 
 async def send_main_menu(to: str):
@@ -385,7 +423,96 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
     session = get_or_create_session(db, sender)
     step = session.current_step
 
-    # 1B. INTERCEPTOR DE CONFIRMACIÓN DE ASISTENCIA (RECORDATORIO 48H)
+    # 1B. INTERCEPTOR DE REPORTES PDF/EXCEL (SOLO DR. GABRIEL, DRA. ITZIAR Y SECRETARIA)
+    if clean_text in REPORT_KEYWORDS and not action_id:
+        role = get_authorized_report_role(sender)
+        if role:
+            update_session(db, session, "MENU", {})
+            walk_in_docs = get_walk_in_doctors(db)
+
+            if role in ("GABRIEL", "ITZIAR"):
+                keyword = "gabriel" if role == "GABRIEL" else "itziar"
+                target_doc = next((d for d in walk_in_docs if keyword in d.full_name.lower()), None)
+                if target_doc:
+                    await send_report_date_buttons(sender, target_doc)
+                    return
+
+            # Si es Secretaria/Admin, elige entre Dr. Gabriel o Dra. Itziar (nunca Dra. Damiana)
+            if walk_in_docs:
+                doc_buttons = [
+                    {"id": f"rep_doc_{d.id}", "title": d.full_name[:20]}
+                    for d in walk_in_docs[:2]
+                ]
+                doc_buttons.append({"id": "menu_home", "title": "Menú Principal"})
+                await send_buttons(
+                    sender,
+                    "📊 *Generador de Reportes (PDF y Excel)*\n\n"
+                    "Selecciona el especialista para descargar su listado de pacientes por orden de llegada:",
+                    doc_buttons,
+                )
+                return
+
+    if action_id and action_id.startswith("rep_doc_"):
+        role = get_authorized_report_role(sender)
+        if not role:
+            return
+        doc_id = int(action_id.replace("rep_doc_", ""))
+        doc = db.query(Doctor).filter(Doctor.id == doc_id).first()
+        if doc and is_walk_in_doctor(doc):
+            await send_report_date_buttons(sender, doc)
+        return
+
+    if action_id and action_id.startswith("rep_date_"):
+        role = get_authorized_report_role(sender)
+        if not role:
+            return
+        _, _, doc_id_str, date_str = action_id.split("_")
+        doc = db.query(Doctor).filter(Doctor.id == int(doc_id_str)).first()
+        target_date = date.fromisoformat(date_str)
+        if not doc or not is_walk_in_doctor(doc):
+            return
+
+        ensure_patient_extra_columns(db)
+        rows = get_walk_in_report_rows(db, doc.id, target_date)
+        if not rows:
+            await send_buttons(
+                sender,
+                f"📭 No hay pacientes agendados con *{doc.full_name}* para el *Lunes {target_date.strftime('%d/%m/%Y')}*.",
+                [
+                    {"id": f"rep_doc_{doc.id}", "title": "Otra Fecha"},
+                    {"id": "menu_home", "title": "Menú Principal"},
+                ],
+            )
+            return
+
+        await send_text(
+            sender,
+            f"⏳ Generando reporte en *PDF* y *Excel* ({len(rows)} de 10 pacientes) para el *Lunes {target_date.strftime('%d/%m/%Y')}*...",
+        )
+
+        safe_doc = "Dr_Gabriel" if "gabriel" in doc.full_name.lower() else "Dra_Itziar"
+        base_filename = f"Pacientes_{safe_doc}_{target_date.strftime('%Y-%m-%d')}"
+
+        pdf_bytes = build_patients_pdf(doc.full_name, target_date, rows)
+        xlsx_bytes = build_patients_excel(doc.full_name, target_date, rows)
+
+        await send_document(
+            sender,
+            pdf_bytes,
+            f"{base_filename}.pdf",
+            "application/pdf",
+            caption=f"📄 Planilla PDF ({len(rows)}/10 cupos) — {doc.full_name}",
+        )
+        await send_document(
+            sender,
+            xlsx_bytes,
+            f"{base_filename}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            caption=f"📊 Excel administrativo ({len(rows)}/10 cupos) — {doc.full_name}",
+        )
+        return
+
+    # 1C. INTERCEPTOR DE CONFIRMACIÓN DE ASISTENCIA (RECORDATORIO 48H)
     if action_id and action_id.startswith("confirm_appt_"):
         appt_id = int(action_id.replace("confirm_appt_", ""))
         appt = (
@@ -592,7 +719,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         if card_text:
             await send_text(sender, card_text)
 
-        # Menú cerrado de estudios para Dra. Damiana Arrieche
         if "damiana" in doc.full_name.lower():
             service_rows = [
                 {
@@ -620,7 +746,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
 
-        # Menú cerrado de estudios vasculares para Dr. Gabriel Arrieche
         if "gabriel" in doc.full_name.lower():
             service_rows = [
                 {
@@ -648,7 +773,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
 
-        # Para Dra. Itziar Zorroza pasamos directo a elegir el lunes disponible
         await send_date_selector_for_doctor(db, session, sender, doc, ctx)
 
     elif step == "SELECT_DOCTOR_SERVICE":
@@ -704,7 +828,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             await send_text(sender, "Especialista no encontrado. Escribe *Menu* para reiniciar.")
             return
 
-        # FLUJO ESPECIAL PARA DOCTORES 2 Y 3 (LUNES POR ORDEN DE LLEGADA, MÁX. 10 CUPOS)
         if is_walk_in_doctor(doc):
             remaining = get_walk_in_remaining_spots(db, doc, chosen_date)
             if remaining <= 0:
@@ -731,7 +854,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
 
-        # FLUJO POR HORA EXACTA (DRA. DAMIANA ARRIECHE)
         req_duration = ctx.get("duration_minutes") or doc.slot_duration_minutes
         slots = get_valid_slots_for_date(doc, chosen_date, required_duration_minutes=req_duration)
 
@@ -830,7 +952,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         else:
             ctx["visit_type"] = "PRIMERA_VEZ"
 
-        # Si ya elegimos el estudio al principio (Dra. Damiana o Dr. Gabriel), saltamos directo a Forma de Pago
         if ctx.get("preselected_symptoms"):
             ctx["symptoms"] = ctx["preselected_symptoms"]
             update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
