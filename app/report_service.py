@@ -106,8 +106,8 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
                 "full_name": patient.full_name,
                 "document_id": patient.document_id,
                 "phone": f"+{patient.phone_number}",
-                "secondary_phone": getattr(patient, "secondary_phone", None) or "—",
-                "address": getattr(patient, "address", None) or "—",
+                "secondary_phone": getattr(patient, "secondary_phone", None) or "-",
+                "address": getattr(patient, "address", None) or "-",
                 "visit_type": "Primera Vez" if appt.visit_type == "PRIMERA_VEZ" else "Control",
                 "study": study.strip(),
                 "payment": pay_method.strip(),
@@ -118,7 +118,16 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
 
 
 def _latin1(value: str) -> str:
-    return (value or "").encode("latin-1", "replace").decode("latin-1")
+    clean_val = (
+        (value or "")
+        .replace("—", "-")
+        .replace("–", "-")
+        .replace("•", "*")
+        .replace("“", '"')
+        .replace("”", '"')
+        .replace("’", "'")
+    )
+    return clean_val.encode("latin-1", "ignore").decode("latin-1")
 
 
 def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) -> bytes:
@@ -134,7 +143,7 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
     pdf.cell(
         0,
         10,
-        _latin1("POLICLÍNICA SAN FELIPE — CONSULTORIO 5"),
+        _latin1("POLICLÍNICA SAN FELIPE - CONSULTORIO 5"),
         border=0,
         new_x="LMARGIN",
         new_y="NEXT",
@@ -149,7 +158,7 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
         0,
         7,
         _latin1(
-            f"LISTADO DE PACIENTES POR ORDEN DE LLEGADA — {doctor_name.upper()}"
+            f"LISTADO DE PACIENTES POR ORDEN DE LLEGADA - {doctor_name.upper()}"
         ),
         new_x="LMARGIN",
         new_y="NEXT",
@@ -190,7 +199,7 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
         fill = idx % 2 == 1
         pdf.set_fill_color(242, 247, 250)
         phones_txt = r["phone"]
-        if r["secondary_phone"] and r["secondary_phone"] != "—":
+        if r["secondary_phone"] and r["secondary_phone"] != "-":
             phones_txt += f" / {r['secondary_phone']}"
 
         values = [
@@ -241,7 +250,7 @@ def build_patients_excel(doctor_name: str, target_date: date, rows: list[dict]) 
     border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
     ws.merge_cells("A1:K1")
-    ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) — {doctor_name.upper()}"
+    ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - {doctor_name.upper()}"
     ws["A1"].font = title_font
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 24
