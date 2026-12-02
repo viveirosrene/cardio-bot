@@ -7,6 +7,7 @@ load_dotenv()
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID")
 GRAPH_URL = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+MEDIA_URL = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
 
 
 def _headers() -> dict:
@@ -106,3 +107,34 @@ async def send_list(to: str, body_text: str, button_label: str, section_title: s
         },
     }
     await _post_whatsapp(payload)
+
+
+async def send_document(to: str, file_bytes: bytes, filename: str, mime_type: str, caption: str = ""):
+    """Sube un archivo en memoria (PDF o XLSX) a Meta y lo envía como documento por WhatsApp."""
+    auth_header = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        upload_resp = await client.post(
+            MEDIA_URL,
+            headers=auth_header,
+            data={"messaging_product": "whatsapp", "type": mime_type},
+            files={"file": (filename, file_bytes, mime_type)},
+        )
+        if upload_resp.status_code >= 400:
+            print(f"❌ Error subiendo archivo a Meta ({upload_resp.status_code}): {upload_resp.text}")
+            return None
+
+        media_id = upload_resp.json().get("id")
+        if not media_id:
+            return None
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "document",
+            "document": {
+                "id": media_id,
+                "filename": filename,
+                "caption": caption,
+            },
+        }
+        return await _post_whatsapp(payload)
