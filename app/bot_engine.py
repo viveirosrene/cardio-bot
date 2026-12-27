@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta, date, time
+from datetime import datetime, timedelta, date, time, timezone
 from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -56,6 +56,8 @@ RESET_KEYWORDS = [
     "inicio",
     "salir",
     "buenas",
+    "buen dia",
+    "buen día",
     "buenos dias",
     "buenos días",
     "buenas tardes",
@@ -173,6 +175,115 @@ def update_session(db: Session, session: ChatSession, step: str, data: dict | No
         session.context_data = data
         flag_modified(session, "context_data")
     db.commit()
+
+
+def _find_nearest_active_appointment(db: Session, sender: str, prefer_reminded: bool = True) -> Appointment | None:
+    now = datetime.now(TZ)
+    upcoming = (
+        db.query(Appointment)
+        .join(Patient)
+        .filter(
+            Patient.phone_number == sender,
+            Appointment.status == "CONFIRMED",
+            Appointment.start_time >= now,
+        )
+        .order_by(Appointment.start_time.asc())
+        .all()
+    )
+    if not upcoming:
+        return None
+    if prefer_reminded:
+        for appt in upcoming:
+            if (
+                appt.reminder_1d_sent_at is not None
+                or appt.reminder_5d_sent_at is not None
+                or appt.reminder_10d_sent_at is not None
+            ):
+                return appt
+    return upcoming[0]
+
+
+def _apply_confirmation_stage(appt: Appointment, stage_hint: str | None, now_utc: datetime) -> str:
+    """Registra la confirmación según la etapa vigente y devuelve '10d', '5d' o '1d'."""
+    appt.patient_confirmed = True
+    if appt.reminder_1d_sent_at is not None or stage_hint == "1d":
+        appt.confirmed_1d_at = now_utc
+        return "1d"
+    if appt.reminder_5d_sent_at is not None or stage_hint == "5d":
+        appt.confirmed_5d_at = now_utc
+        return "5d"
+    appt.confirmed_10d_at = now_utc
+    return "10d"
+
+
+async def _send_confirmation_reply(sender: str, appt: Appointment, stage: str):
+    local_start = appt.start_time.astimezone(TZ)
+    walk_in = is_walk_in_doctor(appt.doctor)
+    schedule_msg = (
+        "de *8:30 AM a 12:00 PM (por orden de llegada)*"
+        if walk_in
+        else f"a las *{local_start.strftime('%I:%M %p')}*"
+    )
+    date_lbl = format_date_es(local_start.date())
+
+    if stage == "10d":
+        msg = (
+            "✅ *¡Asistencia Pre-Confirmada!*\n\n"
+            f"Muchas gracias *{appt.patient.full_name}*. Anotamos tu confirmación para el *{date_lbl}* "
+            f"{schedule_msg} con *{appt.doctor.full_name}*.\n\n"
+            "📌 Omitiremos el aviso de los 5 días y volveremos a escribirte *un día antes a las 8:00 a. m.* "
+            "para reconfirmar tu asistencia."
+        )
+    elif stage == "5d":
+        msg = (
+            "✅ *¡Asistencia Confirmada!*\n\n"
+            f"Muchas gracias *{appt.patient.full_name}*. Tu cupo del *{date_lbl}* "
+            f"{schedule_msg} con *{appt.doctor.full_name}* queda asegurado.\n\n"
+            "📌 El día anterior a las 8:00 a. m. solo recibirás un recordatorio de cortesía "
+            "(no tendrás que volver a confirmar)."
+        )
+    else:
+        msg = (
+            "✅ *¡Asistencia Validada!*\n\n"
+            f"Muchas gracias *{appt.patient.full_name}*. Tu turno del *{date_lbl}* "
+            f"{schedule_msg} con *{appt.doctor.full_name}* está confirmado.\n\n"
+            "📌 Te esperamos en la Policlínica San Felipe, Consultorio 5."
+        )
+
+    await send_buttons(
+        sender,
+        msg,
+        [
+            {"id": "info_preparacion", "title": "Ver Preparación"},
+            {"id": "menu_home", "title": "Menú Principal"},
+        ],
+    )
+
+
+async def _cancel_appointment_and_notify(db: Session, sender: str, appt: Appointment, reason: str):
+    delete_calendar_event(appt.doctor.google_calendar_id, appt.google_event_id)
+    appt.status = "CANCELLED"
+    appt.cancelled_at = datetime.now(timezone.utc)
+    appt.cancellation_reason = reason
+    db.commit()
+
+    local_start = appt.start_time.astimezone(TZ)
+    walk_in = is_walk_in_doctor(appt.doctor)
+    when_lbl = (
+        f"*{format_date_es(local_start.date())}* (orden de llegada)"
+        if walk_in
+        else f"*{format_date_es(local_start.date())}* a las *{local_start.strftime('%I:%M %p')}*"
+    )
+    await send_buttons(
+        sender,
+        "🗑️ *Cita Cancelada*\n\n"
+        f"Se ha liberado tu cupo del {when_lbl} con *{appt.doctor.full_name}*.\n\n"
+        "¿Qué deseas hacer ahora?",
+        [
+            {"id": "menu_agendar", "title": "Agendar Nueva Cita"},
+            {"id": "menu_home", "title": "Menú Principal"},
+        ],
+    )
 
 
 async def send_report_date_buttons(sender: str, doc: Doctor):
@@ -401,6 +512,7 @@ async def show_patient_appointments(db: Session, sender: str):
 
 async def handle_incoming_message(db: Session, sender: str, user_input: str, action_id: str | None = None):
     clean_text = user_input.strip().lower()
+    clean_action = (action_id or "").strip().lower()
 
     # 1. INTERCEPTOR DE EMERGENCIA
     if any(kw in clean_text for kw in EMERGENCY_KEYWORDS):
@@ -437,7 +549,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
                     await send_report_date_buttons(sender, target_doc)
                     return
 
-            # Si es Secretaria/Admin, elige entre Dr. Gabriel o Dra. Itziar (nunca Dra. Damiana)
             if walk_in_docs:
                 doc_buttons = [
                     {"id": f"rep_doc_{d.id}", "title": d.full_name[:20]}
@@ -512,9 +623,19 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         )
         return
 
-    # 1C. INTERCEPTOR DE CONFIRMACIÓN DE ASISTENCIA (RECORDATORIO 48H)
-    if action_id and action_id.startswith("confirm_appt_"):
-        appt_id = int(action_id.replace("confirm_appt_", ""))
+    # 1C. CONFIRMACIÓN / CANCELACIÓN DESDE PLANTILLAS (10d / 5d / 1d)
+    if action_id and (action_id.startswith("tpl_confirm_") or action_id.startswith("confirm_appt_")):
+        try:
+            if action_id.startswith("tpl_confirm_"):
+                parts = action_id.split("_")
+                appt_id = int(parts[2])
+                stage_hint = parts[3] if len(parts) >= 4 else None
+            else:
+                appt_id = int(action_id.replace("confirm_appt_", ""))
+                stage_hint = None
+        except (ValueError, IndexError):
+            return
+
         appt = (
             db.query(Appointment)
             .join(Patient)
@@ -535,30 +656,69 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
 
-        db.execute(
-            text("UPDATE appointments SET patient_confirmed = TRUE WHERE id = :id"),
-            {"id": appt.id},
-        )
+        applied_stage = _apply_confirmation_stage(appt, stage_hint, datetime.now(timezone.utc))
         db.commit()
+        await _send_confirmation_reply(sender, appt, applied_stage)
+        return
 
-        local_start = appt.start_time.astimezone(TZ)
-        walk_in = is_walk_in_doctor(appt.doctor)
-        schedule_msg = (
-            "de *8:30 AM a 12:00 PM (por orden de llegada)*"
-            if walk_in
-            else f"a las *{local_start.strftime('%I:%M %p')}*"
+    if action_id and action_id.startswith("tpl_cancel_"):
+        try:
+            parts = action_id.split("_")
+            appt_id = int(parts[2])
+            stage_hint = parts[3].upper() if len(parts) >= 4 else "REMINDER"
+        except (ValueError, IndexError):
+            return
+
+        appt = (
+            db.query(Appointment)
+            .join(Patient)
+            .filter(
+                Appointment.id == appt_id,
+                Patient.phone_number == sender,
+                Appointment.status == "CONFIRMED",
+            )
+            .first()
         )
-        await send_buttons(
-            sender,
-            "✅ *¡Asistencia Validada!*\n\n"
-            f"Muchas gracias *{appt.patient.full_name}*. Tu turno del *{format_date_es(local_start.date())}* "
-            f"{schedule_msg} con *{appt.doctor.full_name}* está confirmado.\n\n"
-            "📌 Te esperamos en la Policlínica San Felipe, Consultorio 5.",
-            [
-                {"id": "info_preparacion", "title": "Ver Preparación"},
-                {"id": "menu_home", "title": "Menú Principal"},
-            ],
-        )
+        update_session(db, session, "MENU", {})
+
+        if not appt:
+            await send_buttons(
+                sender,
+                "⚠️ Esa cita ya fue cancelada anteriormente o no se encuentra disponible.",
+                [{"id": "menu_home", "title": "Menú Principal"}],
+            )
+            return
+
+        await _cancel_appointment_and_notify(db, sender, appt, f"PATIENT_{stage_hint}")
+        return
+
+    # Respaldo si Meta entrega el texto literal del botón de plantilla sin payload personalizado
+    if action_id and clean_action == "confirmar cita":
+        appt = _find_nearest_active_appointment(db, sender, prefer_reminded=True)
+        update_session(db, session, "MENU", {})
+        if not appt:
+            await send_buttons(
+                sender,
+                "⚠️ No encontramos una cita activa pendiente de confirmación.",
+                [{"id": "menu_home", "title": "Menú Principal"}],
+            )
+            return
+        applied_stage = _apply_confirmation_stage(appt, None, datetime.now(timezone.utc))
+        db.commit()
+        await _send_confirmation_reply(sender, appt, applied_stage)
+        return
+
+    if action_id and clean_action == "cancelar cita":
+        appt = _find_nearest_active_appointment(db, sender, prefer_reminded=True)
+        update_session(db, session, "MENU", {})
+        if not appt:
+            await send_buttons(
+                sender,
+                "⚠️ Esa cita ya fue cancelada anteriormente o no se encuentra disponible.",
+                [{"id": "menu_home", "title": "Menú Principal"}],
+            )
+            return
+        await _cancel_appointment_and_notify(db, sender, appt, "PATIENT_REMINDER")
         return
 
     # 2. INTERCEPTOR DE REINICIO / MENÚ PRINCIPAL
@@ -596,7 +756,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         )
         return
 
-    # 4. INTERCEPTOR DIRECTO DE CANCELACIÓN DE CITA
+    # 4. INTERCEPTOR DIRECTO DE CANCELACIÓN DE CITA (DESDE "MIS CITAS")
     if action_id and action_id.startswith("cancel_appt_"):
         ensure_patient_extra_columns(db)
         appt_id = int(action_id.replace("cancel_appt_", ""))
@@ -620,27 +780,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
 
-        delete_calendar_event(appt.doctor.google_calendar_id, appt.google_event_id)
-        appt.status = "CANCELLED"
-        db.commit()
-
-        local_start = appt.start_time.astimezone(TZ)
-        walk_in = is_walk_in_doctor(appt.doctor)
-        when_lbl = (
-            f"*{format_date_es(local_start.date())}* (orden de llegada)"
-            if walk_in
-            else f"*{format_date_es(local_start.date())}* a las *{local_start.strftime('%I:%M %p')}*"
-        )
-        await send_buttons(
-            sender,
-            "🗑️ *Cita Cancelada*\n\n"
-            f"Se ha liberado tu cupo del {when_lbl} con *{appt.doctor.full_name}*.\n\n"
-            "¿Qué deseas hacer ahora?",
-            [
-                {"id": "menu_agendar", "title": "Agendar Nueva Cita"},
-                {"id": "menu_home", "title": "Menú Principal"},
-            ],
-        )
+        await _cancel_appointment_and_notify(db, sender, appt, "PATIENT_MANUAL")
         return
 
     ctx = dict(session.context_data or {})

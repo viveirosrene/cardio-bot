@@ -3,7 +3,8 @@ import asyncio
 from collections import deque
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Query, HTTPException, BackgroundTasks
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, JSONResponse
+from sqlalchemy import text
 from dotenv import load_dotenv
 
 from app.database import Base, engine, SessionLocal
@@ -11,7 +12,7 @@ from app.models import Doctor
 from app.clinic_catalog import DOCTORS_CATALOG
 from app.whatsapp_service import mark_as_read
 from app.bot_engine import handle_incoming_message
-from app.reminder_service import send_48h_appointment_reminders
+from app.reminder_service import run_appointment_lifecycle_jobs
 from app.bcv_service import get_bcv_usd_rate
 
 load_dotenv()
@@ -21,6 +22,35 @@ Base.metadata.create_all(bind=engine)
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN")
 TEST_CALENDAR_ID = os.getenv("TEST_CALENDAR_ID")
 PROCESSED_MESSAGES = deque(maxlen=500)
+
+
+def ensure_db_schema():
+    """Asegura que todas las columnas nuevas existan en PostgreSQL sin borrar datos."""
+    statements = [
+        "ALTER TABLE public.patients ADD COLUMN IF NOT EXISTS secondary_phone VARCHAR(60)",
+        "ALTER TABLE public.patients ADD COLUMN IF NOT EXISTS address TEXT",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS patient_confirmed BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS reminder_10d_sent_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS reminder_5d_sent_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS reminder_1d_sent_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS reminder_1d_type VARCHAR(20)",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS confirmed_10d_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS confirmed_5d_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS confirmed_1d_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ",
+        "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS cancellation_reason VARCHAR(50)",
+    ]
+    db = SessionLocal()
+    try:
+        for stmt in statements:
+            db.execute(text(stmt))
+        db.commit()
+        print("✅ Esquema de tablas verificado en PostgreSQL")
+    except Exception as e:
+        db.rollback()
+        print(f"⚠️ Error verificando columnas en PostgreSQL: {e}")
+    finally:
+        db.close()
 
 
 def sync_doctors_catalog():
@@ -55,21 +85,22 @@ def sync_doctors_catalog():
 
 
 async def reminder_scheduler_loop():
-    """Revisa cada 30 minutos las citas a 48 horas para enviar recordatorios de validación."""
+    """Revisa cada 10 minutos los recordatorios (10d/5d/1d) y las cancelaciones automáticas."""
     await asyncio.sleep(10)
     while True:
         db = SessionLocal()
         try:
-            await send_48h_appointment_reminders(db)
+            await run_appointment_lifecycle_jobs(db)
         except Exception as e:
             print(f"⚠️ Error en ciclo de recordatorios: {e}")
         finally:
             db.close()
-        await asyncio.sleep(1800)
+        await asyncio.sleep(600)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    ensure_db_schema()
     sync_doctors_catalog()
     await get_bcv_usd_rate()
     task = asyncio.create_task(reminder_scheduler_loop())
@@ -91,13 +122,31 @@ async def process_whatsapp_event(message_id: str, sender: str, text_body: str, a
         db.close()
 
 
-@app.get("/test-reminders")
-async def trigger_reminders_now():
-    """Endpoint manual para probar el envío de recordatorios 48h al instante."""
+@app.api_route("/", methods=["GET", "HEAD"])
+async def root():
+    return {"status": "ok", "service": "CardioBot"}
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health_check():
+    """Endpoint ligero para cron-job.org: mantiene despiertos Render y Supabase."""
     db = SessionLocal()
     try:
-        count = await send_48h_appointment_reminders(db)
-        return {"status": "ok", "reminders_sent": count}
+        db.execute(text("SELECT 1"))
+        return {"status": "ok", "db": "connected"}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"status": "error", "detail": str(e)})
+    finally:
+        db.close()
+
+
+@app.get("/test-reminders")
+async def trigger_reminders_now():
+    """Endpoint manual para ejecutar al instante la revisión de 10d/5d/1d y auto-cancelación."""
+    db = SessionLocal()
+    try:
+        stats = await run_appointment_lifecycle_jobs(db)
+        return {"status": "ok", **stats}
     finally:
         db.close()
 
@@ -142,6 +191,11 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
                 elif inter_type == "list_reply":
                     action_id = interactive["list_reply"]["id"]
                     text_body = interactive["list_reply"]["title"]
+            elif msg_type == "button":
+                # Respuesta a botones rápidos de plantillas aprobadas en Meta
+                btn = message.get("button", {})
+                action_id = btn.get("payload") or btn.get("text")
+                text_body = btn.get("text") or btn.get("payload") or ""
             else:
                 text_body = f"[{msg_type}]"
 

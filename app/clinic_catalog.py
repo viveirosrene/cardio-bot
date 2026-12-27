@@ -8,7 +8,7 @@ CLINIC_LOCATION_TEXT = (
     "🗺️ *Maps:* https://maps.google.com/?q=Policlinica+San+Felipe+Yaracuy"
 )
 
-# ⚠️ REEMPLAZA ESTOS DATOS CUANDO LOS DOCTORES TE PASEN LAS CUENTAS DEFINITIVAS
+
 PAYMENT_METHODS_INFO = {
     "PAGO_MOVIL": (
         "📲 *Datos para Pago Móvil (Tasa BCV del día):*\n"
@@ -166,7 +166,7 @@ DOCTORS_CATALOG = [
         "booking_mode": "WALK_IN",
         "max_patients_per_day": 10,
         "working_hours": {
-            "0": [{"start": "08:30", "end": "12:00"}],  # Lunes 8:30am - 12pm
+            "0": [{"start": "09:00", "end": "12:00"}],  # Lunes 8:30am - 12pm
         },
         "full_card": (
             "👨‍⚕️ *Dr. Gabriel Arrieche*\n"
@@ -181,12 +181,12 @@ DOCTORS_CATALOG = [
     },
     {
         "full_name": "Dra. Itziar Zorroza",
-        "short_desc": "Imagenología | Lun 8:30 AM (Orden de llegada)",
+        "short_desc": "Imagenología | Lun 9:00 AM (Orden de llegada)",
         "slot_duration_minutes": 20,
         "booking_mode": "WALK_IN",
         "max_patients_per_day": 10,
         "working_hours": {
-            "0": [{"start": "08:30", "end": "12:00"}],  # Lunes 8:30am - 12pm
+            "0": [{"start": "09:00", "end": "12:00"}],  # Lunes 8:30am - 12pm
         },
         "full_card": (
             "👩‍⚕️ *Dra. Itziar Zorroza*\n"

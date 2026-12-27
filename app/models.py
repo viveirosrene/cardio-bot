@@ -47,6 +47,18 @@ class Appointment(Base):
     google_event_id = Column(String(200), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    # Seguimiento de recordatorios (10d / 5d / 1d) y cancelación automática
+    patient_confirmed = Column(Boolean, default=False)
+    reminder_10d_sent_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_5d_sent_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_1d_sent_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_1d_type = Column(String(20), nullable=True)  # SIMPLE | CONDITIONAL
+    confirmed_10d_at = Column(DateTime(timezone=True), nullable=True)
+    confirmed_5d_at = Column(DateTime(timezone=True), nullable=True)
+    confirmed_1d_at = Column(DateTime(timezone=True), nullable=True)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    cancellation_reason = Column(String(50), nullable=True)
+
     doctor = relationship("Doctor", back_populates="appointments")
     patient = relationship("Patient", back_populates="appointments")
 
