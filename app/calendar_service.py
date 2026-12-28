@@ -103,27 +103,35 @@ def create_calendar_event(
     patient_name: str,
     patient_doc: str,
     patient_phone: str,
-    visit_type: str,
-    symptoms: str,
-    start_dt: datetime,
-    end_dt: datetime,
+    visit_type: str | None = None,
+    symptoms: str = "",
+    start_dt: datetime | None = None,
+    end_dt: datetime | None = None,
     custom_summary: str | None = None,
 ) -> str:
     """Crea la cita en Google Calendar y devuelve el event_id."""
     service = get_calendar_service()
+
+    include_visit_type = bool(visit_type) and visit_type.upper() != "GENERAL"
+    visit_line = f"• Tipo de consulta: {visit_type}\n" if include_visit_type else ""
+    default_summary = (
+        f"Cita Cardiología - {patient_name} ({visit_type})"
+        if include_visit_type
+        else f"Cita Cardiología - {patient_name}"
+    )
 
     description = (
         f"📋 FICHA DEL PACIENTE (Agendado vía WhatsApp)\n"
         f"• Paciente: {patient_name}\n"
         f"• Cédula / ID: {patient_doc}\n"
         f"• Teléfono: +{patient_phone}\n"
-        f"• Tipo de consulta: {visit_type}\n"
+        f"{visit_line}"
         f"• Motivo / Estudio: {symptoms}\n"
         f"• Especialista: {doctor_name}"
     )
 
     event_body = {
-        "summary": custom_summary or f"Cita Cardiología - {patient_name} ({visit_type})",
+        "summary": custom_summary or default_summary,
         "description": description,
         "start": {"dateTime": start_dt.isoformat(), "timeZone": TIMEZONE_STR},
         "end": {"dateTime": end_dt.isoformat(), "timeZone": TIMEZONE_STR},

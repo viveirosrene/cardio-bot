@@ -8,8 +8,15 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
 from app.models import Doctor, Appointment
+from app.clinic_catalog import (
+    DEVICE_STUDY_DAYS,
+    DEVICE_STUDY_MAX_PER_DAY,
+    get_device_study_type,
+)
+from app.waitlist_service import get_confirmed_device_appointments_for_date
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/Caracas"))
+FULL_DAYS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
 
 def _clean_digits(phone: str) -> str:
@@ -71,6 +78,19 @@ def get_upcoming_mondays() -> list[date]:
     return [first_monday, second_monday]
 
 
+def get_upcoming_device_days(limit: int = 7) -> list[date]:
+    """Devuelve los próximos días de colocación MAPA/Holter (Lunes a Jueves), incluyendo hoy."""
+    today = datetime.now(TZ).date()
+    result: list[date] = []
+    for offset in range(0, 28):
+        candidate = today + timedelta(days=offset)
+        if candidate.weekday() in DEVICE_STUDY_DAYS:
+            result.append(candidate)
+            if len(result) >= limit:
+                break
+    return result
+
+
 def _build_confirm_label(appt: Appointment) -> str:
     if appt.confirmed_1d_at is not None:
         return "Sí (1d)"
@@ -81,6 +101,14 @@ def _build_confirm_label(appt: Appointment) -> str:
     if appt.patient_confirmed:
         return "Sí"
     return "Pendiente"
+
+
+def _split_study_and_payment(raw_notes: str | None) -> tuple[str, str]:
+    notes = raw_notes or "Consulta"
+    if " | Pago: " in notes:
+        study, pay_method = notes.split(" | Pago: ", 1)
+        return study.strip(), pay_method.strip()
+    return notes.strip(), "No especificado"
 
 
 def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> list[dict]:
@@ -103,11 +131,7 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
     rows = []
     for idx, appt in enumerate(appointments, start=1):
         patient = appt.patient
-        raw_notes = appt.symptoms_notes or "Consulta"
-        if " | Pago: " in raw_notes:
-            study, pay_method = raw_notes.split(" | Pago: ", 1)
-        else:
-            study, pay_method = raw_notes, "No especificado"
+        study, pay_method = _split_study_and_payment(appt.symptoms_notes)
 
         rows.append(
             {
@@ -117,9 +141,34 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
                 "phone": f"+{patient.phone_number}",
                 "secondary_phone": getattr(patient, "secondary_phone", None) or "-",
                 "address": getattr(patient, "address", None) or "-",
-                "visit_type": "Primera Vez" if appt.visit_type == "PRIMERA_VEZ" else "Control",
-                "study": study.strip(),
-                "payment": pay_method.strip(),
+                "study": study,
+                "payment": pay_method,
+                "confirmed_status": _build_confirm_label(appt),
+            }
+        )
+    return rows
+
+
+def get_mapa_holter_report_rows(db: Session, target_date: date) -> list[dict]:
+    appointments = get_confirmed_device_appointments_for_date(db, target_date)
+    rows = []
+    for idx, appt in enumerate(appointments, start=1):
+        patient = appt.patient
+        study, pay_method = _split_study_and_payment(appt.symptoms_notes)
+        study_code = get_device_study_type(study)
+        short_study = "Holter de Ritmo" if study_code == "HOLTER" else "MAPA de Tensión"
+
+        rows.append(
+            {
+                "order": idx,
+                "study_type": study_code or "ESTUDIO",
+                "study_label": short_study,
+                "full_name": patient.full_name,
+                "document_id": patient.document_id,
+                "phone": f"+{patient.phone_number}",
+                "secondary_phone": getattr(patient, "secondary_phone", None) or "-",
+                "address": getattr(patient, "address", None) or "-",
+                "payment": pay_method,
                 "confirmed_status": _build_confirm_label(appt),
             }
         )
@@ -149,7 +198,6 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
     total_patients = sum(len(rows) for _, rows in sections)
     total_capacity = len(sections) * 10
 
-    # Encabezado institucional
     pdf.set_fill_color(20, 61, 89)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 13)
@@ -192,7 +240,6 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
     )
     pdf.ln(2.5)
 
-    # Cabecera de tabla (Ancho útil carta horizontal: 259.4 mm -> suma = 259 mm)
     col_widths = [9, 51, 24, 44, 56, 30, 23, 22]
     headers = ["#", "Paciente", "Cédula", "Teléfonos", "Estudio / Motivo", "Forma Pago", "Confirmó", "Asistió"]
 
@@ -200,7 +247,6 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
         if sec_idx > 0 and pdf.get_y() > 165:
             pdf.add_page()
 
-        # Banner de cada especialista
         pdf.set_fill_color(222, 236, 244)
         pdf.set_text_color(20, 61, 89)
         pdf.set_font("Helvetica", "B", 9.5)
@@ -215,7 +261,6 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
             fill=True,
         )
 
-        # Cabecera de columnas
         pdf.set_fill_color(34, 94, 132)
         pdf.set_text_color(255, 255, 255)
         pdf.set_font("Helvetica", "B", 8.5)
@@ -278,6 +323,150 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
     return bytes(pdf.output())
 
 
+def build_mapa_holter_daily_pdf(target_date: date, rows: list[dict]) -> bytes:
+    """Genera la planilla PDF diaria exclusiva de MAPA y Holter (máx. 3 grabadoras compartidas)."""
+    pdf = FPDF(orientation="L", unit="mm", format="Letter")
+    pdf.set_margins(10, 8, 10)
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+
+    holter_count = sum(1 for r in rows if r["study_type"] == "HOLTER")
+    mapa_count = sum(1 for r in rows if r["study_type"] == "MAPA")
+    day_name = FULL_DAYS_ES[target_date.weekday()]
+
+    pdf.set_fill_color(20, 61, 89)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.cell(
+        0,
+        10,
+        _latin1("POLICLÍNICA SAN FELIPE - CONSULTORIO 5"),
+        border=0,
+        new_x="LMARGIN",
+        new_y="NEXT",
+        align="C",
+        fill=True,
+    )
+
+    pdf.set_text_color(20, 61, 89)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.ln(1.5)
+    pdf.cell(
+        0,
+        7,
+        _latin1("REPORTE DIARIO - COLOCACIÓN DE MAPA Y HOLTER (ENFERMERÍA)"),
+        new_x="LMARGIN",
+        new_y="NEXT",
+        align="C",
+    )
+
+    pdf.set_text_color(60, 60, 60)
+    pdf.set_font("Helvetica", "", 9.5)
+    now_str = datetime.now(TZ).strftime("%d/%m/%Y %I:%M %p")
+    pdf.cell(
+        0,
+        6,
+        _latin1(
+            f"Fecha: {day_name} {target_date.strftime('%d/%m/%Y')}  |  "
+            f"Hora: 7:00 AM (Orden de llegada, llegar 5 min antes)  |  "
+            f"Grabadoras: {len(rows)} / {DEVICE_STUDY_MAX_PER_DAY} (Holter: {holter_count} | MAPA: {mapa_count})  |  "
+            f"Emitido: {now_str}"
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+        align="C",
+    )
+    pdf.ln(3)
+
+    # Suma exacta: 259 mm
+    col_widths = [9, 28, 45, 23, 42, 43, 24, 23, 22]
+    headers = ["#", "Estudio", "Paciente", "Cédula", "Teléfonos", "Domicilio", "Pago", "Confirmó", "Asistió"]
+
+    pdf.set_fill_color(34, 94, 132)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 8.5)
+    for w, h in zip(col_widths, headers):
+        pdf.cell(w, 8, _latin1(h), border=1, align="C", fill=True)
+    pdf.ln()
+
+    pdf.set_text_color(20, 20, 20)
+    pdf.set_font("Helvetica", "", 8)
+
+    for idx, r in enumerate(rows):
+        fill = idx % 2 == 1
+        pdf.set_fill_color(244, 248, 251)
+        phones_txt = r["phone"]
+        if r["secondary_phone"] and r["secondary_phone"] != "-":
+            phones_txt += f" / {r['secondary_phone']}"
+
+        values = [
+            str(r["order"]),
+            r["study_label"][:18],
+            r["full_name"][:27],
+            r["document_id"][:14],
+            phones_txt[:25],
+            r["address"][:27],
+            r["payment"][:15],
+            r["confirmed_status"][:12],
+            "[   ]",
+        ]
+        aligns = ["C", "C", "L", "C", "C", "L", "C", "C", "C"]
+
+        for w, val, al in zip(col_widths, values, aligns):
+            pdf.cell(w, 9.5, _latin1(val), border=1, align=al, fill=fill)
+        pdf.ln()
+
+    # Bloque práctico de control de equipos para enfermería
+    pdf.ln(7)
+    pdf.set_fill_color(222, 236, 244)
+    pdf.set_text_color(20, 61, 89)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(
+        259,
+        7,
+        _latin1("  CONTROL DE ENTREGA Y DEVOLUCIÓN DE GRABADORAS (USO DE ENFERMERÍA)"),
+        border=1,
+        new_x="LMARGIN",
+        new_y="NEXT",
+        align="L",
+        fill=True,
+    )
+
+    ctrl_widths = [10, 35, 50, 35, 32, 32, 65]
+    ctrl_headers = ["#", "Equipo / Serie", "Paciente", "Orden Médica / RIF", "Colocado", "Devuelto", "Observaciones"]
+    pdf.set_fill_color(34, 94, 132)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 8.5)
+    for w, h in zip(ctrl_widths, ctrl_headers):
+        pdf.cell(w, 7, _latin1(h), border=1, align="C", fill=True)
+    pdf.ln()
+
+    pdf.set_text_color(40, 40, 40)
+    pdf.set_font("Helvetica", "", 8.5)
+    for slot_num in range(1, DEVICE_STUDY_MAX_PER_DAY + 1):
+        p_name = rows[slot_num - 1]["full_name"][:29] if slot_num <= len(rows) else ""
+        vals = [str(slot_num), "", p_name, "[  ] Sí   [  ] N/A", "[   ] 7:00 AM", "[   ] Fecha: ___", ""]
+        aligns = ["C", "C", "L", "C", "C", "C", "L"]
+        for w, val, al in zip(ctrl_widths, vals, aligns):
+            pdf.cell(w, 10, _latin1(val), border=1, align=al)
+        pdf.ln()
+
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(90, 90, 90)
+    pdf.cell(
+        0,
+        5,
+        _latin1(
+            "Nota: 3 grabadoras compartidas por día (12 por semana, Lun a Jue 7:00 AM). "
+            "Estudios de Dra. Damiana Arrieche colocados por enfermería. No contamos con punto de venta."
+        ),
+        align="L",
+    )
+
+    return bytes(pdf.output())
+
+
 _EXCEL_COLUMNS = [
     ("Orden (#)", 11),
     ("Nombre y Apellido", 30),
@@ -285,7 +474,6 @@ _EXCEL_COLUMNS = [
     ("Teléfono WhatsApp", 20),
     ("Teléfono Alternativo", 20),
     ("Domicilio", 34),
-    ("Tipo Consulta", 16),
     ("Estudio / Motivo", 34),
     ("Forma de Pago", 22),
     ("Confirmó", 15),
@@ -345,7 +533,6 @@ def _write_excel_table(ws, start_row: int, rows: list[dict], styles: dict) -> in
             r["phone"],
             r["secondary_phone"],
             r["address"],
-            r["visit_type"],
             r["study"],
             r["payment"],
             r["confirmed_status"],
@@ -358,7 +545,7 @@ def _write_excel_table(ws, start_row: int, rows: list[dict], styles: dict) -> in
             if idx % 2 == 1:
                 cell.fill = styles["zebra_fill"]
             cell.alignment = Alignment(
-                horizontal="center" if c_idx in (1, 3, 4, 5, 7, 9, 10) else "left",
+                horizontal="center" if c_idx in (1, 3, 4, 5, 8, 9) else "left",
                 vertical="center",
             )
         cur_row += 1
@@ -378,18 +565,17 @@ def build_combined_patients_excel(target_date: date, sections: list[tuple[str, l
     total_patients = sum(len(rows) for _, rows in sections)
     total_capacity = len(sections) * 10
 
-    # Hoja 1: Listado Conjunto
     ws_all = wb.active
     ws_all.title = "Listado Conjunto"
     _apply_column_widths(ws_all)
 
-    ws_all.merge_cells("A1:K1")
+    ws_all.merge_cells("A1:J1")
     ws_all["A1"] = "POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - LISTADO CONJUNTO"
     ws_all["A1"].font = styles["title_font"]
     ws_all["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws_all.row_dimensions[1].height = 24
 
-    ws_all.merge_cells("A2:K2")
+    ws_all.merge_cells("A2:J2")
     ws_all["A2"] = (
         f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
         f"(Orden de llegada) | Total: {total_patients} / {total_capacity} pacientes"
@@ -416,18 +602,17 @@ def build_combined_patients_excel(target_date: date, sections: list[tuple[str, l
 
         cur_row = _write_excel_table(ws_all, cur_row + 1, rows, styles) + 1
 
-    # Hojas individuales por especialista
     for doctor_name, rows in sections:
         ws = wb.create_sheet(title=doctor_name[:31])
         _apply_column_widths(ws)
 
-        ws.merge_cells("A1:K1")
+        ws.merge_cells("A1:J1")
         ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - {doctor_name.upper()}"
         ws["A1"].font = styles["title_font"]
         ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
         ws.row_dimensions[1].height = 24
 
-        ws.merge_cells("A2:K2")
+        ws.merge_cells("A2:J2")
         ws["A2"] = (
             f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
             f"(Orden de llegada) | Total: {len(rows)} / 10 pacientes"

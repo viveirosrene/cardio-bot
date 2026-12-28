@@ -1,5 +1,45 @@
 # Catálogo centralizado de especialistas, tarifas ($ BCV) y preparaciones
 # Policlínica San Felipe — Av. 9 con calle 8, Consultorio 5
+from datetime import time
+
+# Configuración operativa compartida para Holter y MAPA (3 grabadoras en total)
+DEVICE_STUDY_DAYS = (0, 1, 2, 3)  # Lunes a Jueves
+DEVICE_STUDY_START = time(7, 0)   # 7:00 a. m.
+DEVICE_STUDY_MAX_PER_DAY = 3      # 3 estudios al día entre ambos (12 por semana)
+DEVICE_STUDY_SLOT_MINUTES = 15    # Bloques internos en Calendar: 7:00, 7:15, 7:30
+
+
+def get_device_study_type(text: str | None) -> str | None:
+    """Devuelve 'HOLTER', 'MAPA' o None (ignorando consultas de lectura/resultados)."""
+    low = (text or "").lower()
+    if any(w in low for w in ("resultado", "revision", "revisión", "lectura", "informe de")):
+        return None
+    if "holter" in low:
+        return "HOLTER"
+    if "mapa" in low:
+        return "MAPA"
+    return None
+
+
+def is_device_study_text(text: str | None) -> bool:
+    return get_device_study_type(text) is not None
+
+
+HOLTER_SHORT_RECOMMENDATIONS = (
+    "📋 *Recomendaciones para tu Holter de Ritmo:*\n"
+    "• Venir recién bañado, *sin cremas ni lociones en el pecho*, con camisa o blusa ancha.\n"
+    "• Mujeres: sostén sin metales. Hombres: *pecho afeitado*.\n"
+    "• Traer orden médica _(no necesaria si es paciente de la Dra. Arrieche)_, RIF o constancia de residencia con dirección exacta y teléfono.\n"
+    "• ⏰ *Llegar 5 minutos antes (6:55 AM)*."
+)
+
+MAPA_SHORT_RECOMMENDATIONS = (
+    "📋 *Recomendaciones para tu MAPA de Tensión:*\n"
+    "• Venir recién bañado, con camisa o blusa ancha de manga cómoda.\n"
+    "• Mujeres: sostén sin metales.\n"
+    "• Traer orden médica _(no necesaria si es paciente de la Dra. Arrieche)_, RIF o constancia de residencia con dirección exacta y teléfono.\n"
+    "• ⏰ *Llegar 5 minutos antes (6:55 AM)*."
+)
 
 CLINIC_LOCATION_TEXT = (
     "🏥 *Policlínica San Felipe*\n"
@@ -32,7 +72,7 @@ PAYMENT_METHODS_INFO = {
     ),
 }
 
-# Opciones de estudio/motivo para la Dra. Damiana Arrieche (sin mostrar duración al paciente)
+# Opciones de estudio/motivo para la Dra. Damiana Arrieche
 DAMIANA_SERVICES = [
     {
         "id": "dam_cons_ekg",
@@ -58,16 +98,16 @@ DAMIANA_SERVICES = [
     {
         "id": "dam_holter",
         "title": "Holter de Ritmo (50$)",
-        "description": "Monitoreo 24h, incluye pilas",
+        "description": "Lun-Jue 7:00 AM orden de llegada (máx. 3/día)",
         "label": "Holter de Ritmo (50$)",
-        "duration_minutes": 30,
+        "duration_minutes": 15,
     },
     {
         "id": "dam_mapa",
         "title": "MAPA de Tensión (50$)",
-        "description": "Monitoreo 24h, incluye pilas",
+        "description": "Lun-Jue 7:00 AM orden de llegada (máx. 3/día)",
         "label": "MAPA (50$)",
-        "duration_minutes": 30,
+        "duration_minutes": 15,
     },
     {
         "id": "dam_otro",
@@ -134,7 +174,7 @@ GABRIEL_SERVICES = [
 DOCTORS_CATALOG = [
     {
         "full_name": "Dra. Damiana Arrieche",
-        "short_desc": "Cardiología Clínica | Consulta+EKG 50$, EcoTT, Holter, MAPA",
+        "short_desc": "Cardiología | Consulta+EKG 50$, EcoTT, Holter/MAPA 7AM",
         "slot_duration_minutes": 30,
         "booking_mode": "HOURLY",
         "max_patients_per_day": None,
@@ -150,7 +190,8 @@ DOCTORS_CATALOG = [
         "full_card": (
             "👩‍⚕️ *Dra. Damiana Arrieche Ortega*\n"
             "🩺 _Cardiólogo Clínico_ | Consultorio 5\n"
-            "🕒 *Horario:* Lun 3:00 PM - 7:00 PM | Mar y Jue 9:00 AM - 1:00 PM | Mié 9:00 AM - 12:00 PM y 3:00 PM - 5:00 PM _(Viernes no labora)_\n\n"
+            "🕒 *Consultas y Eco TT:* Lun 3:00 PM - 7:00 PM | Mar y Jue 9:00 AM - 1:00 PM | Mié 9:00 AM - 12:00 PM y 3:00 PM - 5:00 PM _(Viernes no labora)_\n"
+            "🕖 *Colocación Holter y MAPA:* Lunes a Jueves *7:00 AM* _(por orden de llegada — máx. 3 grabadoras por día entre ambos estudios | llegar 5 min antes)_\n\n"
             "💵 *Servicios y Tarifas (BCV — No contamos con punto de venta):*\n"
             "• *Consulta Cardiológica:* *50$* _(incluye interrogatorio, examen físico, Electrocardiograma/EKG, revisión de estudios y plan terapéutico)_.\n"
             "• *Ecocardiograma Transtorácico y Doppler color:* *50$* _(evalúa anatomía del corazón, entrega inmediata, sin preparación)_.\n"
@@ -207,9 +248,9 @@ DOCTORS_CATALOG = [
 
 PREPARATION_GUIDES_TEXT = (
     "📋 *Preparación y Requisitos para Estudios*\n\n"
-    "1️⃣ *HOLTER y MAPA (Dra. Damiana Arrieche):*\n"
+    "1️⃣ *HOLTER y MAPA (Lun a Jue 7:00 AM — Llegar 5 min antes):*\n"
     "• Venir recién bañado, con blusa o camisa ancha.\n"
-    "• Usar sostén sin metales (en hombres para Holter: pecho afeitado).\n"
+    "• Usar sostén sin metales (en hombres para Holter: pecho afeitado y sin cremas).\n"
     "• Traer orden médica _(no necesaria si ya es paciente de la Dra. Arrieche)_.\n"
     "• Traer RIF, constancia de residencia o una hoja con su dirección exacta y teléfono personal.\n\n"
     "2️⃣ *Valoración Cardiovascular Preoperatoria:*\n"

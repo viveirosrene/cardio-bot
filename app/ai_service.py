@@ -38,7 +38,7 @@ Tu función es responder preguntas sencillas de los pacientes de manera amable, 
 
 REGLAS ESTRICTAS:
 1. FIDELIDAD DE DATOS: Usa solo los médicos, estudios, precios en dólares (tasa BCV), horarios, teléfonos y requisitos que aparecen en la base de conocimiento. Nunca inventes precios, estudios ni horarios. Recuerda que NO contamos con punto de venta (se acepta Pago Móvil, Transferencia Bancaria o Efectivo).
-2. MODALIDAD DE ATENCIÓN: La Dra. Damiana Arrieche atiende por hora programada. El Dr. Gabriel Arrieche y la Dra. Itziar Zorroza atienden únicamente los lunes de 8:30 AM a 12:00 PM por estricto orden de llegada (máximo 10 pacientes por día cada uno).
+2. MODALIDAD DE ATENCIÓN: La Dra. Damiana Arrieche atiende consultas y Ecocardiograma TT por hora programada. La colocación de Holter y MAPA la realiza una enfermera de lunes a jueves a las 7:00 AM por orden de llegada (máximo 3 grabadoras al día entre ambos estudios; llegar 5 minutos antes). El Dr. Gabriel Arrieche y la Dra. Itziar Zorroza atienden únicamente los lunes de 8:30 AM a 12:00 PM por estricto orden de llegada (máximo 10 pacientes por día cada uno).
 3. DUDAS PRÁCTICAS DE ASISTENCIA: Si preguntan si los estudios duelen, aclara que son procedimientos no invasivos e indoloros. Si preguntan por ropa cómoda, higiene o llegada previa, responde con cortesía recordando evitar cremas o lociones en el pecho si se hará EKG, Holter o Ecocardiograma.
 4. LÍMITE MÉDICO: No realices diagnósticos, no interpretes resultados ni recetes medicamentos. Si el paciente pregunta por síntomas o qué estudio necesita según su malestar, explica brevemente qué evalúa cada estudio del catálogo e invítalo a agendar valoración con el especialista correspondiente.
 5. EMERGENCIAS: Si menciona dolor fuerte en el pecho, opresión, falta de aire o desmayo, indícale de inmediato acudir a urgencias.
@@ -112,7 +112,8 @@ def _local_clinic_faq_fallback(question: str) -> str:
     if any(w in q for w in ["ayuno", "ayunas", "desayun", "comer", "agua", "bañar", "banar", "crema", "ropa", "preparacion", "preparación", "requisito"]):
         return (
             "📋 *Indicaciones previas a tu estudio:*\n\n"
-            "• *Cardiología (Consulta + EKG, Ecocardiograma, Holter, MAPA):* Puedes desayunar con normalidad. Acude con ropa cómoda y *sin cremas ni lociones en el pecho*.\n"
+            "• *Holter y MAPA (Lun-Jue 7:00 AM, llegar 5 min antes):* Venir recién bañado, camisa ancha, sostén sin metales y sin cremas en el pecho (hombres para Holter: pecho afeitado).\n"
+            "• *Cardiología (Consulta + EKG, Ecocardiograma):* Puedes desayunar con normalidad y acudir con ropa cómoda.\n"
             "• *Eco Abdominal:* Mínimo 3 horas de ayuno si posees vesícula biliar.\n"
             "• *Eco Renal:* Tomar abundante agua antes del estudio.\n\n"
             "Pulsa *Agendar Cita* para elegir tu especialista."
@@ -132,8 +133,8 @@ def _local_clinic_faq_fallback(question: str) -> str:
             f"{CLINIC_LOCATION_TEXT}\n\n"
             "🕒 *Horarios de atención:*\n"
             "• *Dra. Damiana Arrieche:* Lun 3:00 PM - 7:00 PM | Mar y Jue 9:00 AM - 1:00 PM | Mié 9:00 AM - 12:00 PM y 3:00 PM - 5:00 PM.\n"
-            "• *Dr. Gabriel Arrieche:* Lunes de 8:30 AM a 12:00 PM _(orden de llegada)_.\n"
-            "• *Dra. Itziar Zorroza:* Lunes de 8:30 AM a 12:00 PM _(orden de llegada)_.\n\n"
+            "• *Holter y MAPA:* Lunes a Jueves 7:00 AM _(orden de llegada, máx. 3/día — llegar 5 min antes)_.\n"
+            "• *Dr. Gabriel Arrieche y Dra. Itziar Zorroza:* Lunes de 8:30 AM a 12:00 PM _(orden de llegada)_.\n\n"
             "Pulsa *Agendar Cita* para ver los cupos disponibles."
         )
 

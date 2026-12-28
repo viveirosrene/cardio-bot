@@ -13,6 +13,14 @@ from app.clinic_catalog import (
     PAYMENT_METHODS_INFO,
     DAMIANA_SERVICES,
     GABRIEL_SERVICES,
+    DEVICE_STUDY_DAYS,
+    DEVICE_STUDY_START,
+    DEVICE_STUDY_MAX_PER_DAY,
+    DEVICE_STUDY_SLOT_MINUTES,
+    HOLTER_SHORT_RECOMMENDATIONS,
+    MAPA_SHORT_RECOMMENDATIONS,
+    get_device_study_type,
+    is_device_study_text,
     get_doctor_card_by_name,
     get_doctor_catalog_cfg,
 )
@@ -28,11 +36,15 @@ from app.report_service import (
     get_authorized_report_role,
     get_walk_in_doctors,
     get_upcoming_mondays,
+    get_upcoming_device_days,
     get_walk_in_report_rows,
+    get_mapa_holter_report_rows,
     build_combined_patients_pdf,
     build_combined_patients_excel,
+    build_mapa_holter_daily_pdf,
 )
 from app.waitlist_service import (
+    get_confirmed_device_appointments_for_date,
     get_waitlist_week_options,
     notify_waitlist_for_freed_date,
     mark_waitlist_booked_for_patient_doctor,
@@ -132,6 +144,21 @@ def get_walk_in_remaining_spots(db: Session, doc: Doctor, target_date: date) -> 
     return max(0, max_spots - booked)
 
 
+def get_device_remaining_spots(db: Session, target_date: date) -> int:
+    """Cupos restantes de las 3 grabadoras compartidas entre MAPA y Holter (Lun-Jue 7:00 AM)."""
+    if target_date.weekday() not in DEVICE_STUDY_DAYS:
+        return 0
+
+    now = datetime.now(TZ)
+    if target_date == now.date():
+        close_dt = datetime.combine(target_date, DEVICE_STUDY_START, tzinfo=TZ)
+        if now >= close_dt - timedelta(minutes=15):
+            return 0
+
+    booked = len(get_confirmed_device_appointments_for_date(db, target_date))
+    return max(0, DEVICE_STUDY_MAX_PER_DAY - booked)
+
+
 def get_valid_slots_for_date(
     doc: Doctor, target_date: date, required_duration_minutes: int | None = None
 ) -> list[str]:
@@ -223,12 +250,14 @@ def _apply_confirmation_stage(appt: Appointment, stage_hint: str | None, now_utc
 
 async def _send_confirmation_reply(sender: str, appt: Appointment, stage: str):
     local_start = appt.start_time.astimezone(TZ)
+    is_device = is_device_study_text(appt.symptoms_notes)
     walk_in = is_walk_in_doctor(appt.doctor)
-    schedule_msg = (
-        "de *8:30 AM a 12:00 PM (por orden de llegada)*"
-        if walk_in
-        else f"a las *{local_start.strftime('%I:%M %p')}*"
-    )
+    if is_device:
+        schedule_msg = "a las *7:00 AM (por orden de llegada — llegar 5 min antes)*"
+    elif walk_in:
+        schedule_msg = "de *8:30 AM a 12:00 PM (por orden de llegada)*"
+    else:
+        schedule_msg = f"a las *{local_start.strftime('%I:%M %p')}*"
     date_lbl = format_date_es(local_start.date())
 
     if stage == "10d":
@@ -269,6 +298,7 @@ async def _cancel_appointment_and_notify(db: Session, sender: str, appt: Appoint
     doc_obj = appt.doctor
     local_start = appt.start_time.astimezone(TZ)
     freed_date = local_start.date()
+    freed_is_device = is_device_study_text(appt.symptoms_notes)
 
     delete_calendar_event(doc_obj.google_calendar_id, appt.google_event_id)
     appt.status = "CANCELLED"
@@ -277,11 +307,13 @@ async def _cancel_appointment_and_notify(db: Session, sender: str, appt: Appoint
     db.commit()
 
     walk_in = is_walk_in_doctor(doc_obj)
-    when_lbl = (
-        f"*{format_date_es(freed_date)}* (orden de llegada)"
-        if walk_in
-        else f"*{format_date_es(freed_date)}* a las *{local_start.strftime('%I:%M %p')}*"
-    )
+    if freed_is_device:
+        when_lbl = f"*{format_date_es(freed_date)}* a las *7:00 AM* (orden de llegada)"
+    elif walk_in:
+        when_lbl = f"*{format_date_es(freed_date)}* (orden de llegada)"
+    else:
+        when_lbl = f"*{format_date_es(freed_date)}* a las *{local_start.strftime('%I:%M %p')}*"
+
     await send_buttons(
         sender,
         "🗑️ *Cita Cancelada*\n\n"
@@ -294,7 +326,7 @@ async def _cancel_appointment_and_notify(db: Session, sender: str, appt: Appoint
     )
 
     try:
-        await notify_waitlist_for_freed_date(db, doc_obj, freed_date)
+        await notify_waitlist_for_freed_date(db, doc_obj, freed_date, freed_is_device=freed_is_device)
     except Exception as e:
         print(f"⚠️ Error notificando lista de espera tras cancelación #{appt.id}: {e}")
 
@@ -311,8 +343,9 @@ async def _upsert_waitlist_entry(
 ):
     duration = int(ctx.get("duration_minutes") or doc.slot_duration_minutes)
     service_label = ctx.get("preselected_symptoms")
+    new_is_device = is_device_study_text(service_label)
 
-    existing = (
+    existing_list = (
         db.query(WaitlistEntry)
         .filter(
             WaitlistEntry.phone_number == sender,
@@ -320,7 +353,11 @@ async def _upsert_waitlist_entry(
             WaitlistEntry.status == "ACTIVE",
         )
         .order_by(WaitlistEntry.created_at.desc())
-        .first()
+        .all()
+    )
+    existing = next(
+        (e for e in existing_list if is_device_study_text(e.service_label) == new_is_device),
+        None,
     )
 
     if existing:
@@ -372,6 +409,19 @@ async def _upsert_waitlist_entry(
     )
 
 
+async def send_report_category_buttons(sender: str):
+    await send_buttons(
+        sender,
+        "📊 *Generador de Reportes*\n\n"
+        "Selecciona el listado que deseas descargar:",
+        [
+            {"id": "rep_cat_gi", "title": "Gabriel e Itziar"},
+            {"id": "rep_cat_mh", "title": "MAPA y Holter"},
+            {"id": "menu_home", "title": "Menú Principal"},
+        ],
+    )
+
+
 async def send_combined_report_date_buttons(sender: str):
     mondays = get_upcoming_mondays()
     today = datetime.now(TZ).date()
@@ -391,6 +441,37 @@ async def send_combined_report_date_buttons(sender: str):
         "👨‍⚕️ *Especialistas:* Dr. Gabriel Arrieche y Dra. Itziar Zorroza\n\n"
         "Selecciona el lunes que deseas descargar:",
         buttons,
+    )
+
+
+async def send_mapa_holter_report_day_selector(db: Session, sender: str):
+    days = get_upcoming_device_days(limit=7)
+    today = datetime.now(TZ).date()
+    rows = []
+    for d in days:
+        booked = len(get_confirmed_device_appointments_for_date(db, d))
+        title = f"Hoy ({format_date_es(d)})" if d == today else format_date_es(d)
+        rows.append(
+            {
+                "id": f"rep_mh_date_{d.isoformat()}",
+                "title": title[:24],
+                "description": f"{booked}/{DEVICE_STUDY_MAX_PER_DAY} equipos agendados | 7:00 AM",
+            }
+        )
+    rows.append(
+        {
+            "id": "rep_cat_back",
+            "title": "⬅️ Otros Reportes",
+            "description": "Volver a elegir el tipo de reporte",
+        }
+    )
+    await send_list(
+        sender,
+        "🫀 *Reporte Diario — MAPA y Holter (Solo PDF)*\n\n"
+        "Selecciona el día (Lunes a Jueves, 7:00 AM) que deseas descargar:",
+        "Elegir Día",
+        "Días MAPA y Holter",
+        rows,
     )
 
 
@@ -429,7 +510,7 @@ async def send_doctor_selector(db: Session, session: ChatSession, sender: str):
     update_session(db, session, "SELECT_DOCTOR", {})
     await send_list(
         sender,
-        "👨‍⚕️ *Paso 1 de 5: Especialista*\n\n"
+        "👨‍⚕️ *Paso 1 de 4: Especialista*\n\n"
         "Selecciona el doctor según el estudio o consulta que necesites _(al elegirlo te mostraré sus tarifas y detalles)_:",
         "Elegir Doctor",
         "Especialistas",
@@ -442,6 +523,8 @@ async def send_date_selector_for_doctor(
 ):
     today = datetime.now(TZ).date()
     walk_in = is_walk_in_doctor(doc)
+    is_device = bool(ctx.get("is_device_study")) or is_device_study_text(ctx.get("preselected_symptoms"))
+    ctx["is_device_study"] = is_device
     req_duration = ctx.get("duration_minutes") or doc.slot_duration_minutes
 
     available_dates = []
@@ -449,7 +532,18 @@ async def send_date_selector_for_doctor(
 
     for offset in range(0, 35):
         candidate = today + timedelta(days=offset)
-        if walk_in:
+        if is_device:
+            remaining = get_device_remaining_spots(db, candidate)
+            if remaining > 0:
+                available_dates.append(candidate)
+                date_rows.append(
+                    {
+                        "id": f"date_{candidate.isoformat()}",
+                        "title": f"Hoy ({format_date_es(candidate)})" if candidate == today else format_date_es(candidate),
+                        "description": f"7:00 AM (Orden llegada) | {remaining}/{DEVICE_STUDY_MAX_PER_DAY} cupos",
+                    }
+                )
+        elif walk_in:
             remaining = get_walk_in_remaining_spots(db, doc, candidate)
             if remaining > 0:
                 max_spots = get_walk_in_max_per_day(doc)
@@ -480,9 +574,10 @@ async def send_date_selector_for_doctor(
 
     if not available_dates:
         update_session(db, session, "SELECT_DATE", ctx)
+        lbl = ctx.get("preselected_symptoms") or doc.full_name
         await send_buttons(
             sender,
-            f"⚠️ No hay cupos disponibles en los próximos días con *{doc.full_name}*.\n\n"
+            f"⚠️ No hay cupos disponibles en los próximos días para *{lbl}*.\n\n"
             "¿Deseas entrar en la *Lista de Espera* para recibir una alerta apenas se libere un cupo?",
             [
                 {"id": "join_waitlist", "title": "Lista de Espera"},
@@ -508,14 +603,22 @@ async def send_date_selector_for_doctor(
     )
 
     update_session(db, session, "SELECT_DATE", ctx)
-    extra_note = (
-        "\n⚠️ _Atención por estricto orden de llegada (máx. 10 pacientes por lunes)._"
-        if walk_in
-        else ""
-    )
+    if is_device:
+        extra_note = (
+            f"\n⚠️ _Colocación por enfermería: *Lunes a Jueves 7:00 AM* por orden de llegada "
+            f"(máx. {DEVICE_STUDY_MAX_PER_DAY} grabadoras por día entre MAPA y Holter | llegar 5 min antes)._"
+        )
+        header_label = f"Estudio: *{ctx.get('preselected_symptoms')}*"
+    elif walk_in:
+        extra_note = "\n⚠️ _Atención por estricto orden de llegada (máx. 10 pacientes por lunes)._"
+        header_label = f"Especialista: *{doc.full_name}*"
+    else:
+        extra_note = ""
+        header_label = f"Especialista: *{doc.full_name}*"
+
     await send_list(
         sender,
-        f"📅 *Paso 2 de 5: Fecha*\nEspecialista: *{doc.full_name}*{extra_note}\n\n"
+        f"📅 *Paso 2 de 4: Fecha*\n{header_label}{extra_note}\n\n"
         "Elige el día disponible para tu cita _(o anótate en la *Lista de Espera* si ninguna fecha te sirve)_:",
         "Ver Fechas",
         "Fechas Disponibles",
@@ -562,11 +665,16 @@ async def show_patient_appointments(db: Session, sender: str):
                 if wl.target_start_date == wl.target_end_date
                 else f"{format_date_es(wl.target_start_date)} - {format_date_es(wl.target_end_date)}"
             )
+            wl_target = (
+                f"{wl.service_label} (7:00 AM)"
+                if is_device_study_text(wl.service_label)
+                else wl.doctor.full_name
+            )
             await send_buttons(
                 sender,
                 "📭 No tienes citas confirmadas aún.\n\n"
                 f"🔔 *Estás en Lista de Espera:*\n"
-                f"• {wl.doctor.full_name} ({r_lbl})",
+                f"• {wl_target} ({r_lbl})",
                 [
                     {"id": "menu_agendar", "title": "Agendar Cita"},
                     {"id": f"wl_cancel_{wl.id}", "title": "Salir de Lista"},
@@ -588,17 +696,20 @@ async def show_patient_appointments(db: Session, sender: str):
     wl_note = ""
     if active_waitlist:
         wl = active_waitlist[0]
-        wl_note = f"\n\n🔔 _También estás en lista de espera con {wl.doctor.full_name}._"
+        wl_lbl = wl.service_label if is_device_study_text(wl.service_label) else wl.doctor.full_name
+        wl_note = f"\n\n🔔 _También estás en lista de espera: {wl_lbl}._"
 
     if len(upcoming) == 1:
         appt = upcoming[0]
         local_start = appt.start_time.astimezone(TZ)
+        is_device = is_device_study_text(appt.symptoms_notes)
         walk_in = is_walk_in_doctor(appt.doctor)
-        time_display = (
-            "8:30 AM - 12:00 PM *(Por orden de llegada)*"
-            if walk_in
-            else local_start.strftime("%I:%M %p")
-        )
+        if is_device:
+            time_display = "7:00 AM *(Por orden de llegada — llegar 5 min antes)*"
+        elif walk_in:
+            time_display = "8:30 AM - 12:00 PM *(Por orden de llegada)*"
+        else:
+            time_display = local_start.strftime("%I:%M %p")
 
         extra_info = ""
         if getattr(patient, "secondary_phone", None):
@@ -630,14 +741,25 @@ async def show_patient_appointments(db: Session, sender: str):
         for appt in upcoming[:10]:
             local_start = appt.start_time.astimezone(TZ)
             date_lbl = format_date_es(local_start.date())
+            is_device = is_device_study_text(appt.symptoms_notes)
             walk_in = is_walk_in_doctor(appt.doctor)
-            time_lbl = "Orden llegada" if walk_in else local_start.strftime("%I:%M %p")
+            if is_device:
+                time_lbl = "7:00 AM"
+                st_type = "Holter" if get_device_study_type(appt.symptoms_notes) == "HOLTER" else "MAPA"
+                desc = f"Cancelar {st_type} (orden de llegada)"
+            elif walk_in:
+                time_lbl = "Orden llegada"
+                desc = f"Cancelar con {appt.doctor.full_name}"
+            else:
+                time_lbl = local_start.strftime("%I:%M %p")
+                desc = f"Cancelar con {appt.doctor.full_name}"
+
             lines.append(f"• {date_lbl} ({time_lbl}) — {appt.doctor.full_name}")
             rows.append(
                 {
                     "id": f"cancel_appt_{appt.id}",
-                    "title": f"❌ {date_lbl} ({time_lbl})",
-                    "description": f"Cancelar con {appt.doctor.full_name}",
+                    "title": f"❌ {date_lbl} ({time_lbl})"[:24],
+                    "description": desc[:72],
                 }
             )
         await send_list(
@@ -647,6 +769,20 @@ async def show_patient_appointments(db: Session, sender: str):
             "Cancelar Turno",
             rows,
         )
+
+
+async def _send_payment_step(db: Session, session: ChatSession, sender: str, ctx: dict):
+    update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
+    await send_buttons(
+        sender,
+        "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
+        "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
+        [
+            {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+            {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
+            {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+        ],
+    )
 
 
 async def handle_incoming_message(db: Session, sender: str, user_input: str, action_id: str | None = None):
@@ -674,13 +810,75 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
     session = get_or_create_session(db, sender)
     step = session.current_step
 
-    # 1B. INTERCEPTOR DE REPORTES CONJUNTOS PDF/EXCEL (DR. GABRIEL, DRA. ITZIAR Y SECRETARIA)
+    # 1B. INTERCEPTOR DE REPORTES (GABRIEL E ITZIAR CONJUNTO + MAPA Y HOLTER DIARIO PDF)
     if clean_text in REPORT_KEYWORDS and not action_id:
         role = get_authorized_report_role(sender)
         if role:
             update_session(db, session, "MENU", {})
-            await send_combined_report_date_buttons(sender)
+            if role == "ADMIN":
+                await send_report_category_buttons(sender)
+            else:
+                await send_combined_report_date_buttons(sender)
             return
+
+    if action_id == "rep_cat_back":
+        role = get_authorized_report_role(sender)
+        if role == "ADMIN":
+            await send_report_category_buttons(sender)
+        elif role:
+            await send_combined_report_date_buttons(sender)
+        return
+
+    if action_id == "rep_cat_gi":
+        if not get_authorized_report_role(sender):
+            return
+        await send_combined_report_date_buttons(sender)
+        return
+
+    if action_id == "rep_cat_mh":
+        if get_authorized_report_role(sender) != "ADMIN":
+            return
+        await send_mapa_holter_report_day_selector(db, sender)
+        return
+
+    if action_id and action_id.startswith("rep_mh_date_"):
+        if get_authorized_report_role(sender) != "ADMIN":
+            return
+        date_str = action_id.replace("rep_mh_date_", "")
+        target_date = date.fromisoformat(date_str)
+        ensure_patient_extra_columns(db)
+        rows = get_mapa_holter_report_rows(db, target_date)
+
+        if not rows:
+            await send_buttons(
+                sender,
+                f"📭 No hay pacientes agendados para *MAPA o Holter* el *{format_date_es(target_date)} ({target_date.strftime('%d/%m/%Y')})*.",
+                [
+                    {"id": "rep_cat_mh", "title": "Otro Día"},
+                    {"id": "rep_cat_back", "title": "Otros Reportes"},
+                    {"id": "menu_home", "title": "Menú Principal"},
+                ],
+            )
+            return
+
+        h_count = sum(1 for r in rows if r["study_type"] == "HOLTER")
+        m_count = sum(1 for r in rows if r["study_type"] == "MAPA")
+        await send_text(
+            sender,
+            f"⏳ Generando planilla *PDF* de *MAPA y Holter* ({len(rows)}/{DEVICE_STUDY_MAX_PER_DAY} equipos — Holter: {h_count} | MAPA: {m_count}) "
+            f"para el *{format_date_es(target_date)} ({target_date.strftime('%d/%m/%Y')})*...",
+        )
+
+        pdf_bytes = build_mapa_holter_daily_pdf(target_date, rows)
+        filename = f"MAPA_y_Holter_{target_date.strftime('%Y-%m-%d')}.pdf"
+        await send_document(
+            sender,
+            pdf_bytes,
+            filename,
+            "application/pdf",
+            caption=f"📄 Planilla diaria MAPA y Holter ({len(rows)}/{DEVICE_STUDY_MAX_PER_DAY} — Holter: {h_count} | MAPA: {m_count}) — {target_date.strftime('%d/%m/%Y')}",
+        )
+        return
 
     if action_id and (
         action_id.startswith("rep_all_date_")
@@ -698,7 +896,6 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         if action_id.startswith("rep_all_date_"):
             date_str = action_id.replace("rep_all_date_", "")
         else:
-            # Compatibilidad con botones viejos en chats anteriores
             date_str = action_id.split("_")[3]
 
         target_date = date.fromisoformat(date_str)
@@ -721,7 +918,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
                 f"📭 No hay pacientes agendados con el *Dr. Gabriel Arrieche* ni con la *Dra. Itziar Zorroza* "
                 f"para el *Lunes {target_date.strftime('%d/%m/%Y')}*.",
                 [
-                    {"id": "rep_doc_all", "title": "Otra Fecha"},
+                    {"id": "rep_cat_gi", "title": "Otra Fecha"},
                     {"id": "menu_home", "title": "Menú Principal"},
                 ],
             )
@@ -852,6 +1049,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             "doctor_label": doc.full_name,
             "is_walk_in": is_walk_in_doctor(doc),
             "duration_minutes": entry.duration_minutes or doc.slot_duration_minutes,
+            "is_device_study": is_device_study_text(entry.service_label),
+            "device_study_type": get_device_study_type(entry.service_label),
         }
         if entry.service_label:
             wl_ctx["preselected_symptoms"] = entry.service_label
@@ -888,7 +1087,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         db.commit()
         await send_buttons(
             sender,
-            "✅ Te retiramos de la *Lista de Espera*. Ya no recibirás alertas de cupos liberados para ese especialista.",
+            "✅ Te retiramos de la *Lista de Espera*. Ya no recibirás alertas de cupos liberados para ese estudio/especialista.",
             [
                 {"id": "menu_agendar", "title": "Agendar Cita"},
                 {"id": "menu_home", "title": "Menú Principal"},
@@ -942,6 +1141,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             "doctor_label": doc.full_name,
             "is_walk_in": is_walk_in_doctor(doc),
             "duration_minutes": entry.duration_minutes or doc.slot_duration_minutes,
+            "is_device_study": is_device_study_text(entry.service_label),
+            "device_study_type": get_device_study_type(entry.service_label),
         }
         if entry.service_label:
             wl_ctx["preselected_symptoms"] = entry.service_label
@@ -1045,7 +1246,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             summary_text = (
                 f"{CLINIC_LOCATION_TEXT}\n\n"
                 "👨‍⚕️ *Nuestros Especialistas:*\n"
-                "• *Dra. Damiana Arrieche* _(Cardiología Clínica)_: Consulta + EKG (50$), Ecocardiograma TT (50$), Consulta + Eco TT (100$), Holter (50$), MAPA (50$).\n"
+                "• *Dra. Damiana Arrieche* _(Cardiología Clínica)_: Consulta + EKG (50$), Ecocardiograma TT (50$), Consulta + Eco TT (100$). *Holter y MAPA (50$ c/u — Lun a Jue 7:00 AM orden de llegada, máx. 3/día)*.\n"
                 "• *Dr. Gabriel Arrieche* _(Cirugía Cardiovascular — Lun 8:30 AM orden de llegada)_: Consulta (40$), Ecodoppler Carotídeo y Arterial/Venoso (40$ c/u), Arterial y Venoso MMII (80$).\n"
                 "• *Dra. Itziar Zorroza* _(Imagenología — Lun 8:30 AM orden de llegada)_: Eco Pulmonar y Rodilla (30$), Eco Abdominal, Renal, Tiroideo, Pélvico, Testicular y Partes Blandas (20$).\n\n"
                 "💳 _Nota: No contamos con punto de venta._\n"
@@ -1102,6 +1303,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         ctx["doctor_id"] = doc.id
         ctx["doctor_label"] = doc.full_name
         ctx["is_walk_in"] = is_walk_in_doctor(doc)
+        ctx["is_device_study"] = False
+        ctx["device_study_type"] = None
 
         card_text = get_doctor_card_by_name(doc.full_name)
         if card_text:
@@ -1178,6 +1381,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         ctx["duration_minutes"] = selected_srv.get("duration_minutes", doc.slot_duration_minutes)
 
         if selected_srv["id"] in ("dam_otro", "gab_otro"):
+            ctx["is_device_study"] = False
+            ctx["device_study_type"] = None
             update_session(db, session, "ASK_OTHER_SERVICE_REASON", ctx)
             await send_text(
                 sender,
@@ -1186,6 +1391,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             return
 
         ctx["preselected_symptoms"] = selected_srv["label"]
+        ctx["is_device_study"] = is_device_study_text(selected_srv["label"])
+        ctx["device_study_type"] = get_device_study_type(selected_srv["label"])
         await send_date_selector_for_doctor(db, session, sender, doc, ctx)
 
     elif step == "ASK_OTHER_SERVICE_REASON":
@@ -1194,8 +1401,12 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             return
 
         doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
-        ctx["preselected_symptoms"] = user_input.strip()
-        ctx["duration_minutes"] = doc.slot_duration_minutes
+        reason_txt = user_input.strip()
+        ctx["preselected_symptoms"] = reason_txt
+        is_dev = is_device_study_text(reason_txt) and "damiana" in doc.full_name.lower()
+        ctx["is_device_study"] = is_dev
+        ctx["device_study_type"] = get_device_study_type(reason_txt) if is_dev else None
+        ctx["duration_minutes"] = DEVICE_STUDY_SLOT_MINUTES if is_dev else doc.slot_duration_minutes
         await send_date_selector_for_doctor(db, session, sender, doc, ctx)
 
     elif step == "SELECT_DATE":
@@ -1211,7 +1422,8 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
 
             first_avail_str = ctx.get("first_available_date")
             first_avail = date.fromisoformat(first_avail_str) if first_avail_str else None
-            wl_rows = get_waitlist_week_options(doc, first_avail)
+            is_device = bool(ctx.get("is_device_study")) or is_device_study_text(ctx.get("preselected_symptoms"))
+            wl_rows = get_waitlist_week_options(doc, first_avail, is_device=is_device)
             if not wl_rows:
                 update_session(db, session, "MENU", {})
                 await send_text(sender, "No hay semanas próximas configuradas para este especialista. Escribe *Menu* para volver.")
@@ -1225,9 +1437,10 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
                 }
             )
             update_session(db, session, "ASK_WAITLIST_RANGE", ctx)
+            title_lbl = ctx.get("preselected_symptoms") if is_device else doc.full_name
             await send_list(
                 sender,
-                f"🔔 *Lista de Espera — {doc.full_name}*\n\n"
+                f"🔔 *Lista de Espera — {title_lbl}*\n\n"
                 "Elige el rango de fechas en el que deseas recibir una alerta si se libera un cupo:",
                 "Elegir Semana",
                 "Rango de Alerta",
@@ -1246,6 +1459,39 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
         if not doc:
             await send_text(sender, "Especialista no encontrado. Escribe *Menu* para reiniciar.")
+            return
+
+        is_device = bool(ctx.get("is_device_study")) or is_device_study_text(ctx.get("preselected_symptoms"))
+        if is_device:
+            remaining = get_device_remaining_spots(db, chosen_date)
+            if remaining <= 0:
+                update_session(db, session, "SELECT_DATE", ctx)
+                await send_buttons(
+                    sender,
+                    "⚠️ Lo sentimos, ya se ocuparon las 3 grabadoras disponibles para ese día.\n\n"
+                    "Puedes entrar en la *Lista de Espera* o elegir otro día:",
+                    [
+                        {"id": "join_waitlist", "title": "Lista de Espera"},
+                        {"id": "back_to_doctors", "title": "Cambiar Doctor"},
+                        {"id": "menu_home", "title": "Menú Principal"},
+                    ],
+                )
+                return
+
+            turn_number = (DEVICE_STUDY_MAX_PER_DAY - remaining) + 1
+            ctx["resolved_doctor_id"] = doc.id
+            ctx["selected_time"] = DEVICE_STUDY_START.strftime("%H:%M")
+            ctx["walk_in_turn_number"] = turn_number
+            ctx["is_device_study"] = True
+
+            update_session(db, session, "ASK_NAME", ctx)
+            await send_text(
+                sender,
+                f"✅ Cupo disponible para el *{format_date_es(chosen_date)}* _(Quedan {remaining} de {DEVICE_STUDY_MAX_PER_DAY} grabadoras)_.\n"
+                "🕖 *Horario:* 7:00 AM *(por estricto orden de llegada — llegar 5 min antes)*.\n\n"
+                "📝 *Paso 3 de 4: Datos del Paciente*\n"
+                "Por favor escribe tu *Nombre y Apellido* completo:",
+            )
             return
 
         if is_walk_in_doctor(doc):
@@ -1269,7 +1515,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
                 sender,
                 f"✅ Cupo disponible para el *{format_date_es(chosen_date)}* _(Quedan {remaining} de {max_spots} cupos)_.\n"
                 "🕒 *Horario:* 8:30 AM a 12:00 PM *(por estricto orden de llegada)*.\n\n"
-                "📝 *Paso 3 de 5: Datos del Paciente*\n"
+                "📝 *Paso 3 de 4: Datos del Paciente*\n"
                 "Por favor escribe tu *Nombre y Apellido* completo:",
             )
             return
@@ -1293,7 +1539,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         update_session(db, session, "SELECT_TIME", ctx)
         await send_list(
             sender,
-            f"⏰ *Paso 3 de 5: Hora*\nFecha: *{format_date_es(chosen_date)}*\n\nSelecciona la hora de tu cita:",
+            f"⏰ *Hora de la Cita*\nFecha: *{format_date_es(chosen_date)}*\n\nSelecciona la hora de tu cita:",
             "Ver Horas",
             "Horarios Libres",
             time_rows,
@@ -1367,7 +1613,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         update_session(db, session, "ASK_NAME", ctx)
         await send_text(
             sender,
-            "📝 *Paso 4 de 5: Datos del Paciente*\n\nPor favor escribe tu *Nombre y Apellido* completo:",
+            "📝 *Paso 3 de 4: Datos del Paciente*\n\nPor favor escribe tu *Nombre y Apellido* completo:",
         )
 
     elif step == "ASK_NAME":
@@ -1412,42 +1658,32 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             )
             return
         ctx["patient_address"] = user_input.strip()
-        update_session(db, session, "ASK_VISIT_TYPE", ctx)
-        await send_buttons(
-            sender,
-            "🩺 ¿Es tu primera vez con nosotros o es un control de seguimiento?",
-            [
-                {"id": "type_PRIMERA_VEZ", "title": "Primera Vez"},
-                {"id": "type_CONTROL", "title": "Control / Seguimiento"},
-            ],
-        )
-
-    elif step == "ASK_VISIT_TYPE":
-        if action_id == "type_CONTROL" or "control" in clean_text:
-            ctx["visit_type"] = "CONTROL"
-        else:
-            ctx["visit_type"] = "PRIMERA_VEZ"
+        ctx["visit_type"] = "GENERAL"
 
         if ctx.get("preselected_symptoms"):
             ctx["symptoms"] = ctx["preselected_symptoms"]
-            update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
-            await send_buttons(
-                sender,
-                "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
-                "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
-                [
-                    {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
-                    {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
-                    {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
-                ],
-            )
+            await _send_payment_step(db, session, sender, ctx)
             return
 
         update_session(db, session, "ASK_SYMPTOMS", ctx)
         await send_text(
             sender,
-            "📋 *Paso 5 de 5: Estudio o Motivo*\n\n"
+            "📋 *Paso 4 de 4: Estudio o Motivo*\n\n"
             "Escribe qué estudio ecográfico te vas a realizar (ej. *Eco Abdominal, Eco Renal, Eco Tiroideo, Eco Pulmonar, Eco de Rodilla*):",
+        )
+
+    elif step == "ASK_VISIT_TYPE":
+        # Compatibilidad si algún paciente quedó en este paso antes del despliegue
+        ctx["visit_type"] = "GENERAL"
+        if ctx.get("preselected_symptoms"):
+            ctx["symptoms"] = ctx["preselected_symptoms"]
+            await _send_payment_step(db, session, sender, ctx)
+            return
+        update_session(db, session, "ASK_SYMPTOMS", ctx)
+        await send_text(
+            sender,
+            "📋 *Paso 4 de 4: Estudio o Motivo*\n\n"
+            "Escribe qué estudio ecográfico te vas a realizar:",
         )
 
     elif step == "ASK_SYMPTOMS":
@@ -1456,17 +1692,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             return
 
         ctx["symptoms"] = user_input.strip()
-        update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
-        await send_buttons(
-            sender,
-            "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
-            "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
-            [
-                {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
-                {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
-                {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
-            ],
-        )
+        await _send_payment_step(db, session, sender, ctx)
 
     elif step == "ASK_PAYMENT_METHOD":
         if action_id == "pay_PAGO_MOVIL" or "movil" in clean_text or "móvil" in clean_text:
@@ -1496,13 +1722,59 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         symptoms = ctx.get("symptoms") or ctx.get("preselected_symptoms") or "Consulta"
         doctor = db.query(Doctor).filter(Doctor.id == ctx["resolved_doctor_id"]).first()
         chosen_date = date.fromisoformat(ctx["selected_date"])
+        is_device = bool(ctx.get("is_device_study")) or is_device_study_text(symptoms)
         walk_in = is_walk_in_doctor(doctor)
 
         secondary_phone = ctx.get("secondary_phone", "No indicado")
         patient_address = ctx.get("patient_address", "No indicada")
         symptoms_with_payment = f"{symptoms} | Pago: {pay_label}"
+        visit_type_val = "GENERAL"
 
-        if walk_in:
+        if is_device:
+            booked_appts = get_confirmed_device_appointments_for_date(db, chosen_date)
+            booked_now = len(booked_appts)
+            remaining = DEVICE_STUDY_MAX_PER_DAY - booked_now
+            if remaining <= 0:
+                update_session(db, session, "SELECT_DATE", ctx)
+                await send_buttons(
+                    sender,
+                    "⚠️ Lo sentimos, la última grabadora para ese día acaba de ocuparse.\n\n"
+                    "¿Deseas entrar en la *Lista de Espera* o volver al menú?",
+                    [
+                        {"id": "join_waitlist", "title": "Lista de Espera"},
+                        {"id": "menu_home", "title": "Menú Principal"},
+                    ],
+                )
+                return
+
+            turn_num = booked_now + 1
+            used_hm = {
+                (a.start_time.astimezone(TZ).hour, a.start_time.astimezone(TZ).minute)
+                for a in booked_appts
+            }
+            base_start = datetime.combine(chosen_date, DEVICE_STUDY_START, tzinfo=TZ)
+            start_dt = None
+            for idx in range(DEVICE_STUDY_MAX_PER_DAY):
+                cand_dt = base_start + timedelta(minutes=idx * DEVICE_STUDY_SLOT_MINUTES)
+                if (cand_dt.hour, cand_dt.minute) not in used_hm:
+                    start_dt = cand_dt
+                    break
+            if start_dt is None:
+                start_dt = base_start + timedelta(minutes=booked_now * DEVICE_STUDY_SLOT_MINUTES)
+            end_dt = start_dt + timedelta(minutes=DEVICE_STUDY_SLOT_MINUTES)
+
+            study_type = get_device_study_type(symptoms)
+            study_tag = "Holter" if study_type == "HOLTER" else "MAPA"
+            cal_summary = f"{study_tag} - Orden de llegada (#{turn_num}/{DEVICE_STUDY_MAX_PER_DAY}) - {ctx['patient_name']}"
+            schedule_confirm_line = (
+                f"🕖 *Horario:* 7:00 AM *(Por orden de llegada — Cupo #{turn_num} de {DEVICE_STUDY_MAX_PER_DAY})*\n"
+            )
+            arrival_tip = (
+                HOLTER_SHORT_RECOMMENDATIONS
+                if study_type == "HOLTER"
+                else MAPA_SHORT_RECOMMENDATIONS
+            )
+        elif walk_in:
             remaining = get_walk_in_remaining_spots(db, doctor, chosen_date)
             if remaining <= 0:
                 update_session(db, session, "MENU", {})
@@ -1524,6 +1796,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             schedule_confirm_line = (
                 f"🕒 *Horario:* 8:30 AM a 12:00 PM *(Por orden de llegada — Cupo #{turn_num} de {max_spots})*\n"
             )
+            arrival_tip = "📌 *Recordatorio:* Te atenderemos por orden de llegada entre 8:30 AM y 12:00 PM. Trae tu cédula y estudios previos."
         else:
             time_str = ctx["selected_time"]
             req_duration = ctx.get("duration_minutes") or doctor.slot_duration_minutes
@@ -1545,6 +1818,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
 
             cal_summary = None
             schedule_confirm_line = f"🕒 *Hora:* {format_time_12h(time_str)}\n"
+            arrival_tip = "📌 *Recordatorio:* Llega 15 minutos antes con tu cédula y estudios previos."
 
         google_event_id = create_calendar_event(
             calendar_id=doctor.google_calendar_id,
@@ -1552,7 +1826,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             patient_name=ctx["patient_name"],
             patient_doc=ctx["patient_doc"],
             patient_phone=f"{sender} | Alt: {secondary_phone}",
-            visit_type=ctx["visit_type"],
+            visit_type=visit_type_val,
             symptoms=f"{symptoms_with_payment} | Domicilio: {patient_address}",
             start_dt=start_dt,
             end_dt=end_dt,
@@ -1583,7 +1857,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             patient_id=patient.id,
             start_time=start_dt,
             end_time=end_dt,
-            visit_type=ctx["visit_type"],
+            visit_type=visit_type_val,
             symptoms_notes=symptoms_with_payment,
             status="CONFIRMED",
             google_event_id=google_event_id,
@@ -1592,17 +1866,11 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         db.commit()
 
         try:
-            mark_waitlist_booked_for_patient_doctor(db, sender, doctor.id)
+            mark_waitlist_booked_for_patient_doctor(db, sender, doctor.id, booked_is_device=is_device)
         except Exception as e:
             print(f"⚠️ No se pudo cerrar entrada de lista de espera: {e}")
 
         update_session(db, session, "MENU", {})
-
-        arrival_tip = (
-            "📌 *Recordatorio:* Te atenderemos por orden de llegada entre 8:30 AM y 12:00 PM. Trae tu cédula y estudios previos."
-            if walk_in
-            else "📌 *Recordatorio:* Llega 15 minutos antes con tu cédula y estudios previos."
-        )
 
         confirmation = (
             "✅ *¡CITA CONFIRMADA!*\n\n"
@@ -1617,12 +1885,13 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             f"📍 *Lugar:* Policlínica San Felipe, Av. 9 con calle 8, Consultorio 5.\n\n"
             f"{arrival_tip}"
         )
-        await send_buttons(
-            sender,
-            confirmation,
-            [
-                {"id": "info_preparacion", "title": "Ver Preparación"},
-                {"id": "menu_mis_citas", "title": "Mis Citas"},
-                {"id": "menu_home", "title": "Menú Principal"},
-            ],
-        )
+        confirm_buttons = [
+            {"id": "info_preparacion", "title": "Ver Preparación"},
+            {"id": "menu_mis_citas", "title": "Mis Citas"},
+            {"id": "menu_home", "title": "Menú Principal"},
+        ]
+        if len(confirmation) <= 980:
+            await send_buttons(sender, confirmation, confirm_buttons)
+        else:
+            await send_text(sender, confirmation)
+            await send_buttons(sender, "¿Deseas revisar la preparación o tus citas?", confirm_buttons)
