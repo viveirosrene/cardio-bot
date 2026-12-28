@@ -8,11 +8,12 @@ from sqlalchemy import text
 from dotenv import load_dotenv
 
 from app.database import Base, engine, SessionLocal
-from app.models import Doctor
+from app.models import Doctor, WaitlistEntry  # noqa: F401
 from app.clinic_catalog import DOCTORS_CATALOG
 from app.whatsapp_service import mark_as_read
 from app.bot_engine import handle_incoming_message
 from app.reminder_service import run_appointment_lifecycle_jobs
+from app.waitlist_service import scan_active_waitlist_and_notify
 from app.bcv_service import get_bcv_usd_rate
 
 load_dotenv()
@@ -25,7 +26,7 @@ PROCESSED_MESSAGES = deque(maxlen=500)
 
 
 def ensure_db_schema():
-    """Asegura que todas las columnas nuevas existan en PostgreSQL sin borrar datos."""
+    """Asegura que todas las tablas y columnas nuevas existan en PostgreSQL sin borrar datos."""
     statements = [
         "ALTER TABLE public.patients ADD COLUMN IF NOT EXISTS secondary_phone VARCHAR(60)",
         "ALTER TABLE public.patients ADD COLUMN IF NOT EXISTS address TEXT",
@@ -39,12 +40,36 @@ def ensure_db_schema():
         "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS confirmed_1d_at TIMESTAMPTZ",
         "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ",
         "ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS cancellation_reason VARCHAR(50)",
+        """
+        CREATE TABLE IF NOT EXISTS public.waitlist_entries (
+            id SERIAL PRIMARY KEY,
+            doctor_id INTEGER NOT NULL REFERENCES public.doctors(id),
+            phone_number VARCHAR(30) NOT NULL,
+            patient_name VARCHAR(120) NOT NULL,
+            service_label VARCHAR(200),
+            duration_minutes INTEGER NOT NULL DEFAULT 30,
+            target_start_date DATE NOT NULL,
+            target_end_date DATE NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+            last_notified_at TIMESTAMPTZ,
+            last_notified_date DATE,
+            notifications_sent INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_waitlist_doctor_status ON public.waitlist_entries (doctor_id, status)",
+        "CREATE INDEX IF NOT EXISTS ix_waitlist_phone ON public.waitlist_entries (phone_number)",
     ]
     db = SessionLocal()
     try:
         for stmt in statements:
             db.execute(text(stmt))
         db.commit()
+        try:
+            db.execute(text("ALTER TABLE public.waitlist_entries ENABLE ROW LEVEL SECURITY"))
+            db.commit()
+        except Exception:
+            db.rollback()
         print("✅ Esquema de tablas verificado en PostgreSQL")
     except Exception as e:
         db.rollback()
@@ -85,14 +110,15 @@ def sync_doctors_catalog():
 
 
 async def reminder_scheduler_loop():
-    """Revisa cada 10 minutos los recordatorios (10d/5d/1d) y las cancelaciones automáticas."""
+    """Revisa cada 10 minutos recordatorios (10d/5d/1d), cancelaciones automáticas y lista de espera."""
     await asyncio.sleep(10)
     while True:
         db = SessionLocal()
         try:
             await run_appointment_lifecycle_jobs(db)
+            await scan_active_waitlist_and_notify(db)
         except Exception as e:
-            print(f"⚠️ Error en ciclo de recordatorios: {e}")
+            print(f"⚠️ Error en ciclo de recordatorios/espera: {e}")
         finally:
             db.close()
         await asyncio.sleep(600)
@@ -142,11 +168,12 @@ async def health_check():
 
 @app.get("/test-reminders")
 async def trigger_reminders_now():
-    """Endpoint manual para ejecutar al instante la revisión de 10d/5d/1d y auto-cancelación."""
+    """Endpoint manual para ejecutar al instante la revisión de 10d/5d/1d, auto-cancelación y lista de espera."""
     db = SessionLocal()
     try:
         stats = await run_appointment_lifecycle_jobs(db)
-        return {"status": "ok", **stats}
+        waitlist_stats = await scan_active_waitlist_and_notify(db)
+        return {"status": "ok", **stats, "waitlist": waitlist_stats}
     finally:
         db.close()
 

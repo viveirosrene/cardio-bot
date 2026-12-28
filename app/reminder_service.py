@@ -7,6 +7,7 @@ from app.models import Doctor, Patient, Appointment
 from app.clinic_catalog import get_doctor_catalog_cfg
 from app.calendar_service import delete_calendar_event
 from app.whatsapp_service import send_template
+from app.waitlist_service import notify_waitlist_for_freed_date
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/Caracas"))
 REMINDER_SEND_HOUR = int(os.getenv("REMINDER_SEND_HOUR", "8"))
@@ -77,6 +78,7 @@ async def run_appointment_lifecycle_jobs(db: Session) -> dict:
         "sent_1d_conditional": 0,
         "sent_1d_simple": 0,
         "auto_cancelled": 0,
+        "waitlist_alerts_triggered": 0,
         "local_time": now_local.strftime("%Y-%m-%d %H:%M"),
         "send_hour": REMINDER_SEND_HOUR,
         "cutoff_hour": AUTO_CANCEL_CUTOFF_HOUR,
@@ -209,8 +211,9 @@ async def run_appointment_lifecycle_jobs(db: Session) -> dict:
             ):
                 params = _build_template_params(appt)
                 phone = appt.patient.phone_number
+                doc_obj = appt.doctor
 
-                delete_calendar_event(appt.doctor.google_calendar_id, appt.google_event_id)
+                delete_calendar_event(doc_obj.google_calendar_id, appt.google_event_id)
                 appt.status = "CANCELLED"
                 appt.cancelled_at = now_utc
                 appt.cancellation_reason = "AUTO_NO_RESPONSE_1D"
@@ -224,6 +227,12 @@ async def run_appointment_lifecycle_jobs(db: Session) -> dict:
                     body_params=params,
                     language_code=TEMPLATE_LANG,
                 )
+
+                try:
+                    alerted = await notify_waitlist_for_freed_date(db, doc_obj, appt_date)
+                    stats["waitlist_alerts_triggered"] += alerted
+                except Exception as wl_err:
+                    print(f"⚠️ Error notificando lista de espera tras auto-cancelación #{appt.id}: {wl_err}")
 
         except Exception as e:
             db.rollback()

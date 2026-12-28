@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Boolean, Date, DateTime, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -61,6 +61,26 @@ class Appointment(Base):
 
     doctor = relationship("Doctor", back_populates="appointments")
     patient = relationship("Patient", back_populates="appointments")
+
+
+class WaitlistEntry(Base):
+    __tablename__ = "waitlist_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    doctor_id = Column(Integer, ForeignKey("doctors.id"), nullable=False, index=True)
+    phone_number = Column(String(30), nullable=False, index=True)
+    patient_name = Column(String(120), nullable=False)
+    service_label = Column(String(200), nullable=True)
+    duration_minutes = Column(Integer, nullable=False, default=30)
+    target_start_date = Column(Date, nullable=False)
+    target_end_date = Column(Date, nullable=False)
+    status = Column(String(20), nullable=False, default="ACTIVE", index=True)  # ACTIVE | BOOKED | CANCELLED | EXPIRED
+    last_notified_at = Column(DateTime(timezone=True), nullable=True)
+    last_notified_date = Column(Date, nullable=True)
+    notifications_sent = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    doctor = relationship("Doctor")
 
 
 class ChatSession(Base):

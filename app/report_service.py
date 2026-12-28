@@ -2,8 +2,7 @@ import io
 import os
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from fpdf import FPDF
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -53,21 +52,35 @@ def get_authorized_report_role(sender_phone: str) -> str | None:
 
 
 def get_walk_in_doctors(db: Session) -> list[Doctor]:
-    """Devuelve únicamente al Dr. Gabriel Arrieche y la Dra. Itziar Zorroza."""
+    """Devuelve únicamente al Dr. Gabriel Arrieche y la Dra. Itziar Zorroza (en orden)."""
     doctors = db.query(Doctor).filter(Doctor.is_active == True).order_by(Doctor.id).all()
-    return [
+    filtered = [
         d for d in doctors
         if "gabriel" in d.full_name.lower() or "itziar" in d.full_name.lower()
     ]
+    filtered.sort(key=lambda d: 0 if "gabriel" in d.full_name.lower() else 1)
+    return filtered
 
 
 def get_upcoming_mondays() -> list[date]:
-    """Devuelve el lunes en curso (si hoy es lunes) y los próximos lunes."""
+    """Devuelve el lunes en curso (si hoy es lunes) y el siguiente lunes."""
     today = datetime.now(TZ).date()
     days_until_monday = (0 - today.weekday()) % 7
     first_monday = today + timedelta(days=days_until_monday)
     second_monday = first_monday + timedelta(days=7)
     return [first_monday, second_monday]
+
+
+def _build_confirm_label(appt: Appointment) -> str:
+    if appt.confirmed_1d_at is not None:
+        return "Sí (1d)"
+    if appt.confirmed_5d_at is not None:
+        return "Sí (5d)"
+    if appt.confirmed_10d_at is not None:
+        return "Sí (10d)"
+    if appt.patient_confirmed:
+        return "Sí"
+    return "Pendiente"
 
 
 def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> list[dict]:
@@ -76,6 +89,7 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
 
     appointments = (
         db.query(Appointment)
+        .options(joinedload(Appointment.patient))
         .filter(
             Appointment.doctor_id == doctor_id,
             Appointment.status == "CONFIRMED",
@@ -95,11 +109,6 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
         else:
             study, pay_method = raw_notes, "No especificado"
 
-        confirmed_flag = db.execute(
-            text("SELECT COALESCE(patient_confirmed, FALSE) FROM appointments WHERE id = :id"),
-            {"id": appt.id},
-        ).scalar()
-
         rows.append(
             {
                 "order": idx,
@@ -111,7 +120,7 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
                 "visit_type": "Primera Vez" if appt.visit_type == "PRIMERA_VEZ" else "Control",
                 "study": study.strip(),
                 "payment": pay_method.strip(),
-                "confirmed_48h": "Sí" if confirmed_flag else "Pendiente",
+                "confirmed_status": _build_confirm_label(appt),
             }
         )
     return rows
@@ -130,11 +139,15 @@ def _latin1(value: str) -> str:
     return clean_val.encode("latin-1", "ignore").decode("latin-1")
 
 
-def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) -> bytes:
-    """Genera planilla PDF horizontal lista para imprimir en recepción."""
+def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, list[dict]]]) -> bytes:
+    """Genera una sola planilla PDF horizontal con Dr. Gabriel y Dra. Itziar juntos."""
     pdf = FPDF(orientation="L", unit="mm", format="Letter")
-    pdf.set_auto_page_break(auto=True, margin=14)
+    pdf.set_margins(10, 8, 10)
+    pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
+
+    total_patients = sum(len(rows) for _, rows in sections)
+    total_capacity = len(sections) * 10
 
     # Encabezado institucional
     pdf.set_fill_color(20, 61, 89)
@@ -142,7 +155,7 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
     pdf.set_font("Helvetica", "B", 13)
     pdf.cell(
         0,
-        10,
+        9,
         _latin1("POLICLÍNICA SAN FELIPE - CONSULTORIO 5"),
         border=0,
         new_x="LMARGIN",
@@ -152,79 +165,112 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
     )
 
     pdf.set_text_color(20, 61, 89)
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.ln(2)
+    pdf.set_font("Helvetica", "B", 10.5)
+    pdf.ln(1)
     pdf.cell(
         0,
-        7,
-        _latin1(
-            f"LISTADO DE PACIENTES POR ORDEN DE LLEGADA - {doctor_name.upper()}"
-        ),
+        6,
+        _latin1("LISTADO CONJUNTO DE PACIENTES POR ORDEN DE LLEGADA"),
         new_x="LMARGIN",
         new_y="NEXT",
         align="C",
     )
 
     pdf.set_text_color(60, 60, 60)
-    pdf.set_font("Helvetica", "", 9.5)
+    pdf.set_font("Helvetica", "", 9)
     now_str = datetime.now(TZ).strftime("%d/%m/%Y %I:%M %p")
     pdf.cell(
         0,
-        6,
+        5,
         _latin1(
             f"Fecha de consulta: Lunes {target_date.strftime('%d/%m/%Y')}  |  "
-            f"Horario: 8:30 AM - 12:00 PM  |  Cupos ocupados: {len(rows)} / 10  |  Emitido: {now_str}"
+            f"Horario: 8:30 AM - 12:00 PM  |  Total cupos: {total_patients} / {total_capacity}  |  Emitido: {now_str}"
         ),
         new_x="LMARGIN",
         new_y="NEXT",
         align="C",
     )
-    pdf.ln(3)
+    pdf.ln(2.5)
 
-    # Cabecera de tabla (Ancho útil carta horizontal ~259 mm)
-    col_widths = [10, 56, 26, 48, 60, 33, 26]
-    headers = ["#", "Paciente", "Cédula", "Teléfonos", "Estudio / Motivo", "Forma Pago", "Asistió"]
+    # Cabecera de tabla (Ancho útil carta horizontal: 259.4 mm -> suma = 259 mm)
+    col_widths = [9, 51, 24, 44, 56, 30, 23, 22]
+    headers = ["#", "Paciente", "Cédula", "Teléfonos", "Estudio / Motivo", "Forma Pago", "Confirmó", "Asistió"]
 
-    pdf.set_fill_color(34, 94, 132)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", "B", 9)
-    for w, h in zip(col_widths, headers):
-        pdf.cell(w, 8, _latin1(h), border=1, align="C", fill=True)
-    pdf.ln()
+    for sec_idx, (doctor_name, rows) in enumerate(sections):
+        if sec_idx > 0 and pdf.get_y() > 165:
+            pdf.add_page()
 
-    pdf.set_text_color(20, 20, 20)
-    pdf.set_font("Helvetica", "", 8.5)
+        # Banner de cada especialista
+        pdf.set_fill_color(222, 236, 244)
+        pdf.set_text_color(20, 61, 89)
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(
+            259,
+            7,
+            _latin1(f"  {doctor_name.upper()}   -   Cupos ocupados: {len(rows)} / 10"),
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+            align="L",
+            fill=True,
+        )
 
-    for idx, r in enumerate(rows):
-        fill = idx % 2 == 1
-        pdf.set_fill_color(242, 247, 250)
-        phones_txt = r["phone"]
-        if r["secondary_phone"] and r["secondary_phone"] != "-":
-            phones_txt += f" / {r['secondary_phone']}"
-
-        values = [
-            str(r["order"]),
-            r["full_name"][:34],
-            r["document_id"][:16],
-            phones_txt[:28],
-            r["study"][:36],
-            r["payment"][:20],
-            "[   ]",
-        ]
-        aligns = ["C", "L", "C", "C", "L", "C", "C"]
-
-        for w, val, al in zip(col_widths, values, aligns):
-            pdf.cell(w, 8, _latin1(val), border=1, align=al, fill=fill)
+        # Cabecera de columnas
+        pdf.set_fill_color(34, 94, 132)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 8.5)
+        for w, h in zip(col_widths, headers):
+            pdf.cell(w, 6.5, _latin1(h), border=1, align="C", fill=True)
         pdf.ln()
 
-    pdf.ln(4)
-    pdf.set_font("Helvetica", "I", 8.5)
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_font("Helvetica", "", 8)
+
+        if not rows:
+            pdf.set_font("Helvetica", "I", 8)
+            pdf.set_text_color(100, 100, 100)
+            pdf.cell(
+                259,
+                7,
+                _latin1("Sin pacientes agendados para este lunes."),
+                border=1,
+                new_x="LMARGIN",
+                new_y="NEXT",
+                align="C",
+            )
+        else:
+            for idx, r in enumerate(rows):
+                fill = idx % 2 == 1
+                pdf.set_fill_color(244, 248, 251)
+                phones_txt = r["phone"]
+                if r["secondary_phone"] and r["secondary_phone"] != "-":
+                    phones_txt += f" / {r['secondary_phone']}"
+
+                values = [
+                    str(r["order"]),
+                    r["full_name"][:31],
+                    r["document_id"][:15],
+                    phones_txt[:26],
+                    r["study"][:34],
+                    r["payment"][:18],
+                    r["confirmed_status"][:12],
+                    "[   ]",
+                ]
+                aligns = ["C", "L", "C", "C", "L", "C", "C", "C"]
+
+                for w, val, al in zip(col_widths, values, aligns):
+                    pdf.cell(w, 6.0, _latin1(val), border=1, align=al, fill=fill)
+                pdf.ln()
+
+        pdf.ln(3.5)
+
+    pdf.set_font("Helvetica", "I", 8)
     pdf.set_text_color(90, 90, 90)
     pdf.cell(
         0,
-        6,
+        5,
         _latin1(
-            "Nota: Atención por estricto orden de llegada (máx. 10 pacientes). No contamos con punto de venta."
+            "Nota: Atención por estricto orden de llegada (máx. 10 pacientes por especialista). No contamos con punto de venta."
         ),
         align="L",
     )
@@ -232,66 +278,66 @@ def build_patients_pdf(doctor_name: str, target_date: date, rows: list[dict]) ->
     return bytes(pdf.output())
 
 
-def build_patients_excel(doctor_name: str, target_date: date, rows: list[dict]) -> bytes:
-    """Genera archivo Excel (.xlsx) administrativo con todos los datos del paciente."""
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Pacientes"
+_EXCEL_COLUMNS = [
+    ("Orden (#)", 11),
+    ("Nombre y Apellido", 30),
+    ("Cédula", 16),
+    ("Teléfono WhatsApp", 20),
+    ("Teléfono Alternativo", 20),
+    ("Domicilio", 34),
+    ("Tipo Consulta", 16),
+    ("Estudio / Motivo", 34),
+    ("Forma de Pago", 22),
+    ("Confirmó", 15),
+    ("Asistencia / Obs.", 22),
+]
 
-    header_fill = PatternFill(start_color="143D59", end_color="143D59", fill_type="solid")
-    sub_fill = PatternFill(start_color="E8F1F5", end_color="E8F1F5", fill_type="solid")
-    zebra_fill = PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid")
-    white_bold = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    title_font = Font(name="Calibri", size=13, bold=True, color="143D59")
-    sub_font = Font(name="Calibri", size=10, bold=True, color="225E84")
-    regular_font = Font(name="Calibri", size=10, color="1A202C")
 
+def _setup_excel_styles():
     thin_side = Side(style="thin", color="CBD5E0")
-    border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    return {
+        "header_fill": PatternFill(start_color="143D59", end_color="143D59", fill_type="solid"),
+        "section_fill": PatternFill(start_color="225E84", end_color="225E84", fill_type="solid"),
+        "sub_fill": PatternFill(start_color="E8F1F5", end_color="E8F1F5", fill_type="solid"),
+        "zebra_fill": PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid"),
+        "white_bold": Font(name="Calibri", size=11, bold=True, color="FFFFFF"),
+        "section_font": Font(name="Calibri", size=11, bold=True, color="FFFFFF"),
+        "title_font": Font(name="Calibri", size=13, bold=True, color="143D59"),
+        "sub_font": Font(name="Calibri", size=10, bold=True, color="225E84"),
+        "regular_font": Font(name="Calibri", size=10, color="1A202C"),
+        "italic_font": Font(name="Calibri", size=10, italic=True, color="64748B"),
+        "border": Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side),
+    }
 
-    ws.merge_cells("A1:K1")
-    ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - {doctor_name.upper()}"
-    ws["A1"].font = title_font
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 24
 
-    ws.merge_cells("A2:K2")
-    ws["A2"] = (
-        f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
-        f"(Orden de llegada) | Total: {len(rows)} / 10 pacientes"
-    )
-    ws["A2"].font = sub_font
-    ws["A2"].fill = sub_fill
-    ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[2].height = 20
-
-    columns = [
-        ("Orden (#)", 11),
-        ("Nombre y Apellido", 30),
-        ("Cédula", 16),
-        ("Teléfono WhatsApp", 20),
-        ("Teléfono Alternativo", 20),
-        ("Domicilio", 34),
-        ("Tipo Consulta", 16),
-        ("Estudio / Motivo", 34),
-        ("Forma de Pago", 22),
-        ("Confirmó 48h", 15),
-        ("Asistencia / Obs.", 22),
-    ]
-
-    header_row = 4
-    ws.row_dimensions[header_row].height = 24
-    for col_idx, (col_title, col_width) in enumerate(columns, start=1):
-        cell = ws.cell(row=header_row, column=col_idx, value=col_title)
-        cell.font = white_bold
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-        cell.border = border
-        col_letter = ws.cell(row=header_row, column=col_idx).column_letter
+def _apply_column_widths(ws):
+    for col_idx, (_, col_width) in enumerate(_EXCEL_COLUMNS, start=1):
+        col_letter = ws.cell(row=1, column=col_idx).column_letter
         ws.column_dimensions[col_letter].width = col_width
 
-    for r_idx, r in enumerate(rows, start=header_row + 1):
-        ws.row_dimensions[r_idx].height = 20
+
+def _write_excel_table(ws, start_row: int, rows: list[dict], styles: dict) -> int:
+    ws.row_dimensions[start_row].height = 22
+    for col_idx, (col_title, _) in enumerate(_EXCEL_COLUMNS, start=1):
+        cell = ws.cell(row=start_row, column=col_idx, value=col_title)
+        cell.font = styles["white_bold"]
+        cell.fill = styles["header_fill"]
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = styles["border"]
+
+    cur_row = start_row + 1
+    if not rows:
+        ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=len(_EXCEL_COLUMNS))
+        empty_cell = ws.cell(row=cur_row, column=1, value="Sin pacientes agendados para este lunes.")
+        empty_cell.font = styles["italic_font"]
+        empty_cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[cur_row].height = 20
+        for col_idx in range(1, len(_EXCEL_COLUMNS) + 1):
+            ws.cell(row=cur_row, column=col_idx).border = styles["border"]
+        return cur_row + 1
+
+    for idx, r in enumerate(rows):
+        ws.row_dimensions[cur_row].height = 20
         vals = [
             r["order"],
             r["full_name"],
@@ -302,19 +348,96 @@ def build_patients_excel(doctor_name: str, target_date: date, rows: list[dict]) 
             r["visit_type"],
             r["study"],
             r["payment"],
-            r["confirmed_48h"],
+            r["confirmed_status"],
             "",
         ]
         for c_idx, val in enumerate(vals, start=1):
-            cell = ws.cell(row=r_idx, column=c_idx, value=val)
-            cell.font = regular_font
-            cell.border = border
-            if r_idx % 2 == 0:
-                cell.fill = zebra_fill
+            cell = ws.cell(row=cur_row, column=c_idx, value=val)
+            cell.font = styles["regular_font"]
+            cell.border = styles["border"]
+            if idx % 2 == 1:
+                cell.fill = styles["zebra_fill"]
             cell.alignment = Alignment(
                 horizontal="center" if c_idx in (1, 3, 4, 5, 7, 9, 10) else "left",
                 vertical="center",
             )
+        cur_row += 1
+
+    return cur_row
+
+
+def build_combined_patients_excel(target_date: date, sections: list[tuple[str, list[dict]]]) -> bytes:
+    """
+    Genera un solo archivo Excel (.xlsx) con:
+    - Hoja 1: 'Listado Conjunto' (Dr. Gabriel y Dra. Itziar juntos)
+    - Hojas 2 y 3: una pestaña individual por especialista
+    """
+    wb = Workbook()
+    styles = _setup_excel_styles()
+
+    total_patients = sum(len(rows) for _, rows in sections)
+    total_capacity = len(sections) * 10
+
+    # Hoja 1: Listado Conjunto
+    ws_all = wb.active
+    ws_all.title = "Listado Conjunto"
+    _apply_column_widths(ws_all)
+
+    ws_all.merge_cells("A1:K1")
+    ws_all["A1"] = "POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - LISTADO CONJUNTO"
+    ws_all["A1"].font = styles["title_font"]
+    ws_all["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws_all.row_dimensions[1].height = 24
+
+    ws_all.merge_cells("A2:K2")
+    ws_all["A2"] = (
+        f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
+        f"(Orden de llegada) | Total: {total_patients} / {total_capacity} pacientes"
+    )
+    ws_all["A2"].font = styles["sub_font"]
+    ws_all["A2"].fill = styles["sub_fill"]
+    ws_all["A2"].alignment = Alignment(horizontal="center", vertical="center")
+    ws_all.row_dimensions[2].height = 20
+
+    cur_row = 4
+    for doctor_name, rows in sections:
+        ws_all.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=len(_EXCEL_COLUMNS))
+        sec_cell = ws_all.cell(
+            row=cur_row,
+            column=1,
+            value=f"{doctor_name.upper()}  —  Cupos ocupados: {len(rows)} / 10",
+        )
+        sec_cell.font = styles["section_font"]
+        sec_cell.fill = styles["section_fill"]
+        sec_cell.alignment = Alignment(horizontal="left", vertical="center")
+        ws_all.row_dimensions[cur_row].height = 22
+        for col_idx in range(1, len(_EXCEL_COLUMNS) + 1):
+            ws_all.cell(row=cur_row, column=col_idx).border = styles["border"]
+
+        cur_row = _write_excel_table(ws_all, cur_row + 1, rows, styles) + 1
+
+    # Hojas individuales por especialista
+    for doctor_name, rows in sections:
+        ws = wb.create_sheet(title=doctor_name[:31])
+        _apply_column_widths(ws)
+
+        ws.merge_cells("A1:K1")
+        ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - {doctor_name.upper()}"
+        ws["A1"].font = styles["title_font"]
+        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 24
+
+        ws.merge_cells("A2:K2")
+        ws["A2"] = (
+            f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
+            f"(Orden de llegada) | Total: {len(rows)} / 10 pacientes"
+        )
+        ws["A2"].font = styles["sub_font"]
+        ws["A2"].fill = styles["sub_fill"]
+        ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[2].height = 20
+
+        _write_excel_table(ws, 4, rows, styles)
 
     buf = io.BytesIO()
     wb.save(buf)
