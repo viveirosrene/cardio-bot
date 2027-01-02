@@ -10,7 +10,7 @@ from app.clinic_catalog import (
     CLINIC_LOCATION_TEXT,
     DOCTORS_CATALOG,
     PREPARATION_GUIDES_TEXT,
-    PAYMENT_METHODS_INFO,
+    SPECIAL_CONDITION_OPTIONS,
     DAMIANA_SERVICES,
     GABRIEL_SERVICES,
     DEVICE_STUDY_DAYS,
@@ -19,6 +19,8 @@ from app.clinic_catalog import (
     DEVICE_STUDY_SLOT_MINUTES,
     HOLTER_SHORT_RECOMMENDATIONS,
     MAPA_SHORT_RECOMMENDATIONS,
+    get_payment_profile_for_booking,
+    format_payment_method_text,
     get_device_study_type,
     is_device_study_text,
     get_doctor_card_by_name,
@@ -33,6 +35,7 @@ from app.ai_service import ask_clinic_ai
 from app.bcv_service import get_bcv_usd_rate, format_bs
 from app.whatsapp_service import send_text, send_buttons, send_list, send_document
 from app.report_service import (
+    _split_appointment_notes,
     get_authorized_report_role,
     get_walk_in_doctors,
     get_upcoming_mondays,
@@ -717,6 +720,10 @@ async def show_patient_appointments(db: Session, sender: str):
         if getattr(patient, "address", None):
             extra_info += f"🏠 *Domicilio:* {patient.address}\n"
 
+        study_txt, cond_txt, pay_txt = _split_appointment_notes(appt.symptoms_notes)
+        cond_line = f"♿ *Condición especial:* {cond_txt}\n" if cond_txt and cond_txt != "Ninguna" else ""
+        pay_line = f"💳 *Forma de Pago:* {pay_txt}\n" if pay_txt and pay_txt != "No especificado" else ""
+
         details = (
             "🗓️ *Tu Próxima Cita*\n\n"
             f"👨‍⚕️ *Especialista:* {appt.doctor.full_name}\n"
@@ -724,7 +731,9 @@ async def show_patient_appointments(db: Session, sender: str):
             f"🕒 *Horario:* {time_display}\n"
             f"👤 *Paciente:* {patient.full_name} ({patient.document_id})\n"
             f"{extra_info}"
-            f"📋 *Estudio/Motivo:* {appt.symptoms_notes}\n\n"
+            f"📋 *Estudio/Motivo:* {study_txt}\n"
+            f"{cond_line}"
+            f"{pay_line}\n"
             f"¿Deseas mantener tu turno o cancelarlo?{wl_note}"
         )
         await send_buttons(
@@ -771,18 +780,56 @@ async def show_patient_appointments(db: Session, sender: str):
         )
 
 
-async def _send_payment_step(db: Session, session: ChatSession, sender: str, ctx: dict):
-    update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
-    await send_buttons(
+async def _send_special_condition_step(db: Session, session: ChatSession, sender: str, ctx: dict):
+    rows = [
+        {
+            "id": opt["id"],
+            "title": opt["title"],
+            "description": opt["description"],
+        }
+        for opt in SPECIAL_CONDITION_OPTIONS
+    ]
+    update_session(db, session, "ASK_SPECIAL_CONDITION", ctx)
+    await send_list(
         sender,
-        "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
-        "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos correspondientes:",
-        [
+        "♿ *Condición Especial de Traslado*\n\n"
+        "¿El paciente presenta alguna condición especial para su ingreso o atención "
+        "(silla de ruedas, camilla o ambulancia)?",
+        "Seleccionar",
+        "Condición Especial",
+        rows,
+    )
+
+
+async def _send_payment_step(db: Session, session: ChatSession, sender: str, ctx: dict):
+    doc_id = ctx.get("resolved_doctor_id") or ctx.get("doctor_id")
+    doc = db.query(Doctor).filter(Doctor.id == doc_id).first()
+    symptoms = ctx.get("symptoms") or ctx.get("preselected_symptoms") or "Consulta"
+    profile = get_payment_profile_for_booking(doc.full_name if doc else "", symptoms)
+
+    update_session(db, session, "ASK_PAYMENT_METHOD", ctx)
+    if profile["has_transfer"]:
+        buttons = [
             {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
             {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
             {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
-        ],
-    )
+        ]
+        prompt = (
+            "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
+            "Selecciona cómo deseas cancelar tu consulta o estudio para mostrarte los datos exactos:"
+        )
+    else:
+        buttons = [
+            {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+            {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+        ]
+        prompt = (
+            "💳 *Forma de Pago* _(no contamos con punto de venta)_\n\n"
+            "Para este estudio recibimos únicamente *Pago Móvil* o *Efectivo ($)*. "
+            "Selecciona tu opción para mostrarte los datos:"
+        )
+
+    await send_buttons(sender, prompt, buttons)
 
 
 async def handle_incoming_message(db: Session, sender: str, user_input: str, action_id: str | None = None):
@@ -1196,7 +1243,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             await send_text(sender, doc_cfg["full_card"])
         await send_buttons(
             sender,
-            f"{CLINIC_LOCATION_TEXT}\n\n💳 _Recuerda que no contamos con punto de venta (aceptamos Pago Móvil, Transferencia y Efectivo)._\n\n¿Deseas agendar alguno de estos estudios o ver los requisitos de preparación?",
+            f"{CLINIC_LOCATION_TEXT}\n\n💳 _Recuerda que no contamos con punto de venta (aceptamos Pago Móvil, Transferencia según el estudio y Efectivo)._\n\n¿Deseas agendar alguno de estos estudios o ver los requisitos de preparación?",
             [
                 {"id": "menu_agendar", "title": "Agendar Cita"},
                 {"id": "info_preparacion", "title": "Ver Preparación"},
@@ -1660,9 +1707,13 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
         ctx["patient_address"] = user_input.strip()
         ctx["visit_type"] = "GENERAL"
 
+        doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
         if ctx.get("preselected_symptoms"):
             ctx["symptoms"] = ctx["preselected_symptoms"]
-            await _send_payment_step(db, session, sender, ctx)
+            if doc and is_walk_in_doctor(doc):
+                await _send_special_condition_step(db, session, sender, ctx)
+            else:
+                await _send_payment_step(db, session, sender, ctx)
             return
 
         update_session(db, session, "ASK_SYMPTOMS", ctx)
@@ -1675,9 +1726,13 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
     elif step == "ASK_VISIT_TYPE":
         # Compatibilidad si algún paciente quedó en este paso antes del despliegue
         ctx["visit_type"] = "GENERAL"
+        doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
         if ctx.get("preselected_symptoms"):
             ctx["symptoms"] = ctx["preselected_symptoms"]
-            await _send_payment_step(db, session, sender, ctx)
+            if doc and is_walk_in_doctor(doc):
+                await _send_special_condition_step(db, session, sender, ctx)
+            else:
+                await _send_payment_step(db, session, sender, ctx)
             return
         update_session(db, session, "ASK_SYMPTOMS", ctx)
         await send_text(
@@ -1692,43 +1747,108 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             return
 
         ctx["symptoms"] = user_input.strip()
+        doc = db.query(Doctor).filter(Doctor.id == ctx["doctor_id"]).first()
+        if doc and is_walk_in_doctor(doc):
+            await _send_special_condition_step(db, session, sender, ctx)
+            return
+        await _send_payment_step(db, session, sender, ctx)
+
+    elif step == "ASK_SPECIAL_CONDITION":
+        selected_opt = next((o for o in SPECIAL_CONDITION_OPTIONS if o["id"] == action_id), None)
+        if selected_opt:
+            if selected_opt["id"] == "cond_otra":
+                update_session(db, session, "ASK_OTHER_SPECIAL_CONDITION", ctx)
+                await send_text(
+                    sender,
+                    "✍️ Por favor escribe brevemente cuál es la *condición especial* del paciente:",
+                )
+                return
+            ctx["special_condition"] = selected_opt["label"]
+            await _send_payment_step(db, session, sender, ctx)
+            return
+
+        if clean_text in ("ninguna", "no", "no tengo", "normal", "ninguno"):
+            ctx["special_condition"] = "Ninguna"
+        elif "silla" in clean_text:
+            ctx["special_condition"] = "Silla de ruedas"
+        elif "camilla" in clean_text:
+            ctx["special_condition"] = "Camilla"
+        elif "ambulancia" in clean_text:
+            ctx["special_condition"] = "Ambulancia"
+        else:
+            await _send_special_condition_step(db, session, sender, ctx)
+            return
+
+        await _send_payment_step(db, session, sender, ctx)
+
+    elif step == "ASK_OTHER_SPECIAL_CONDITION":
+        if len(user_input.strip()) < 3:
+            await send_text(sender, "Por favor describe brevemente la condición especial (o escribe *Ninguna*):")
+            return
+        ctx["special_condition"] = user_input.strip()
         await _send_payment_step(db, session, sender, ctx)
 
     elif step == "ASK_PAYMENT_METHOD":
+        symptoms = ctx.get("symptoms") or ctx.get("preselected_symptoms") or "Consulta"
+        doctor = db.query(Doctor).filter(Doctor.id == ctx["resolved_doctor_id"]).first()
+        profile = get_payment_profile_for_booking(doctor.full_name, symptoms)
+
         if action_id == "pay_PAGO_MOVIL" or "movil" in clean_text or "móvil" in clean_text:
             pay_key = "PAGO_MOVIL"
             pay_label = "Pago Móvil"
         elif action_id == "pay_TRANSFERENCIA" or "transferencia" in clean_text:
+            if not profile["has_transfer"]:
+                await send_buttons(
+                    sender,
+                    "Para este estudio recibimos únicamente *Pago Móvil* o *Efectivo ($)* (no disponemos de transferencia bancaria ni punto de venta).",
+                    [
+                        {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+                        {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+                    ],
+                )
+                return
             pay_key = "TRANSFERENCIA"
             pay_label = "Transferencia Bancaria"
         elif action_id == "pay_EFECTIVO" or "efectivo" in clean_text or "dolar" in clean_text or "dólar" in clean_text:
             pay_key = "EFECTIVO"
             pay_label = "Efectivo ($)"
         else:
-            await send_buttons(
-                sender,
-                "Por favor pulsa uno de los botones para seleccionar tu *Forma de Pago* _(no contamos con punto de venta)_:",
-                [
+            if profile["has_transfer"]:
+                retry_buttons = [
                     {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
                     {"id": "pay_TRANSFERENCIA", "title": "Transferencia"},
                     {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
-                ],
+                ]
+            else:
+                retry_buttons = [
+                    {"id": "pay_PAGO_MOVIL", "title": "Pago Móvil"},
+                    {"id": "pay_EFECTIVO", "title": "Efectivo ($)"},
+                ]
+            await send_buttons(
+                sender,
+                "Por favor pulsa uno de los botones para seleccionar tu *Forma de Pago* _(no contamos con punto de venta)_:",
+                retry_buttons,
             )
             return
 
-        await send_text(sender, PAYMENT_METHODS_INFO[pay_key])
+        await send_text(sender, format_payment_method_text(profile, pay_key))
 
         ensure_patient_extra_columns(db)
-        symptoms = ctx.get("symptoms") or ctx.get("preselected_symptoms") or "Consulta"
-        doctor = db.query(Doctor).filter(Doctor.id == ctx["resolved_doctor_id"]).first()
         chosen_date = date.fromisoformat(ctx["selected_date"])
         is_device = bool(ctx.get("is_device_study")) or is_device_study_text(symptoms)
         walk_in = is_walk_in_doctor(doctor)
 
         secondary_phone = ctx.get("secondary_phone", "No indicado")
         patient_address = ctx.get("patient_address", "No indicada")
-        symptoms_with_payment = f"{symptoms} | Pago: {pay_label}"
         visit_type_val = "GENERAL"
+
+        if walk_in:
+            special_condition = ctx.get("special_condition") or "Ninguna"
+            symptoms_notes = f"{symptoms} | Condición: {special_condition} | Pago: {pay_label}"
+            condition_confirm_line = f"♿ *Condición especial:* {special_condition}\n"
+        else:
+            symptoms_notes = f"{symptoms} | Pago: {pay_label}"
+            condition_confirm_line = ""
 
         if is_device:
             booked_appts = get_confirmed_device_appointments_for_date(db, chosen_date)
@@ -1827,7 +1947,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             patient_doc=ctx["patient_doc"],
             patient_phone=f"{sender} | Alt: {secondary_phone}",
             visit_type=visit_type_val,
-            symptoms=f"{symptoms_with_payment} | Domicilio: {patient_address}",
+            symptoms=f"{symptoms_notes} | Domicilio: {patient_address}",
             start_dt=start_dt,
             end_dt=end_dt,
             custom_summary=cal_summary,
@@ -1858,7 +1978,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             start_time=start_dt,
             end_time=end_dt,
             visit_type=visit_type_val,
-            symptoms_notes=symptoms_with_payment,
+            symptoms_notes=symptoms_notes,
             status="CONFIRMED",
             google_event_id=google_event_id,
         )
@@ -1881,6 +2001,7 @@ async def handle_incoming_message(db: Session, sender: str, user_input: str, act
             f"📞 *Tel. Alternativo:* {secondary_phone}\n"
             f"🏠 *Domicilio:* {patient_address}\n"
             f"📋 *Estudio/Motivo:* {symptoms}\n"
+            f"{condition_confirm_line}"
             f"💳 *Forma de Pago:* {pay_label} _(sin punto de venta)_\n"
             f"📍 *Lugar:* Policlínica San Felipe, Av. 9 con calle 8, Consultorio 5.\n\n"
             f"{arrival_tip}"

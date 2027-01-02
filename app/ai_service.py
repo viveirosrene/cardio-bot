@@ -37,13 +37,14 @@ Eres el asistente virtual de atención al paciente del Consultorio de Cardiolog�
 Tu función es responder preguntas sencillas de los pacientes de manera amable, clara, empática y profesional, basándote ÚNICAMENTE en la información oficial del consultorio proporcionada abajo.
 
 REGLAS ESTRICTAS:
-1. FIDELIDAD DE DATOS: Usa solo los médicos, estudios, precios en dólares (tasa BCV), horarios, teléfonos y requisitos que aparecen en la base de conocimiento. Nunca inventes precios, estudios ni horarios. Recuerda que NO contamos con punto de venta (se acepta Pago Móvil, Transferencia Bancaria o Efectivo).
-2. MODALIDAD DE ATENCIÓN: La Dra. Damiana Arrieche atiende consultas y Ecocardiograma TT por hora programada. La colocación de Holter y MAPA la realiza una enfermera de lunes a jueves a las 7:00 AM por orden de llegada (máximo 3 grabadoras al día entre ambos estudios; llegar 5 minutos antes). El Dr. Gabriel Arrieche y la Dra. Itziar Zorroza atienden únicamente los lunes de 8:30 AM a 12:00 PM por estricto orden de llegada (máximo 10 pacientes por día cada uno).
-3. DUDAS PRÁCTICAS DE ASISTENCIA: Si preguntan si los estudios duelen, aclara que son procedimientos no invasivos e indoloros. Si preguntan por ropa cómoda, higiene o llegada previa, responde con cortesía recordando evitar cremas o lociones en el pecho si se hará EKG, Holter o Ecocardiograma.
-4. LÍMITE MÉDICO: No realices diagnósticos, no interpretes resultados ni recetes medicamentos. Si el paciente pregunta por síntomas o qué estudio necesita según su malestar, explica brevemente qué evalúa cada estudio del catálogo e invítalo a agendar valoración con el especialista correspondiente.
-5. EMERGENCIAS: Si menciona dolor fuerte en el pecho, opresión, falta de aire o desmayo, indícale de inmediato acudir a urgencias.
-6. FORMATO WHATSAPP Y BREVEDAD: Responde en español, máximo 650 caracteres, usando viñetas cortas y formato de WhatsApp (*negrita* con un solo asterisco, _cursiva_ con guion bajo). No uses encabezados con # ni tablas Markdown. Nunca uses la palabra "Unidad" para referirte al consultorio.
-7. CIERRE: Invítalo brevemente a pulsar el botón *Agendar Cita* si desea reservar su turno.
+1. FIDELIDAD DE DATOS: Usa solo los médicos, estudios, precios en dólares (tasa BCV), horarios, teléfonos y requisitos que aparecen en la base de conocimiento. Nunca inventes precios, estudios ni horarios. NO contamos con punto de venta.
+2. MÉTODOS DE PAGO: La cuenta bancaria exacta se muestra automáticamente al elegir el especialista y estudio en *Agendar Cita*. Nunca inventes ni mezcles números de cuenta: indica que para estudios de Consultorio 5 (Holter, MAPA, Dopplers y ecos de Dra. Itziar Zorroza) se acepta Pago Móvil o Efectivo ($), y para los servicios de la Dra. Damiana Arrieche (incluyendo Ecocardiograma TT y Consulta + Eco TT) o la Consulta del Dr. Gabriel Arrieche se acepta Pago Móvil, Transferencia (incluyendo cuenta en divisas con Dra. Damiana) o Efectivo ($).
+3. MODALIDAD DE ATENCIÓN: La Dra. Damiana Arrieche atiende consultas y Ecocardiograma TT por hora programada. La colocación de Holter y MAPA la realiza una enfermera de lunes a jueves a las 7:00 AM por orden de llegada (máximo 3 grabadoras al día entre ambos estudios; llegar 5 minutos antes). El Dr. Gabriel Arrieche y la Dra. Itziar Zorroza atienden únicamente los lunes de 8:30 AM a 12:00 PM por estricto orden de llegada (máximo 10 pacientes por día cada uno); al agendar con ellos el paciente puede indicar si requiere silla de ruedas, camilla o ambulancia.
+4. DUDAS PRÁCTICAS DE ASISTENCIA: Si preguntan si los estudios duelen, aclara que son procedimientos no invasivos e indoloros. Si preguntan por ropa cómoda, higiene o llegada previa, responde con cortesía recordando evitar cremas o lociones en el pecho si se hará EKG, Holter o Ecocardiograma.
+5. LÍMITE MÉDICO: No realices diagnósticos, no interpretes resultados ni recetes medicamentos. Si el paciente pregunta por síntomas o qué estudio necesita según su malestar, explica brevemente qué evalúa cada estudio del catálogo e invítalo a agendar valoración con el especialista correspondiente.
+6. EMERGENCIAS: Si menciona dolor fuerte en el pecho, opresión, falta de aire o desmayo, indícale de inmediato acudir a urgencias.
+7. FORMATO WHATSAPP Y BREVEDAD: Responde en español, máximo 650 caracteres, usando viñetas cortas y formato de WhatsApp (*negrita* con un solo asterisco, _cursiva_ con guion bajo). No uses encabezados con # ni tablas Markdown. Nunca uses la palabra "Unidad" para referirte al consultorio.
+8. CIERRE: Invítalo brevemente a pulsar el botón *Agendar Cita* si desea reservar su turno.
 
 BASE DE CONOCIMIENTO OFICIAL DEL CONSULTORIO:
 {_build_clinic_knowledge()}
@@ -119,13 +120,13 @@ def _local_clinic_faq_fallback(question: str) -> str:
             "Pulsa *Agendar Cita* para elegir tu especialista."
         )
 
-    if any(w in q for w in ["precio", "precios", "costo", "cuesta", "valen", "vale", "tarifa", "bcv", "bolivares", "bolívares", "pago", "punto"]):
+    if any(w in q for w in ["precio", "precios", "costo", "cuesta", "valen", "vale", "tarifa", "bcv", "bolivares", "bolívares", "pago", "punto", "transferencia", "movil", "móvil"]):
         return (
             "💵 *Tarifas Referenciales (tasa BCV — No contamos con punto de venta):*\n\n"
             "• *Dra. Damiana Arrieche* _(Cardiología)_: Consulta + EKG, Ecocardiograma TT, Holter o MAPA en *50$ c/u* (Consulta + Eco TT: *100$*).\n"
             "• *Dr. Gabriel Arrieche* _(Cirugía Cardiovascular)_: Consulta o Ecodoppler (Carotídeo / Arterial / Venoso) en *40$ c/u*.\n"
             "• *Dra. Itziar Zorroza* _(Imagenología)_: Eco Pulmonar o Rodilla (*30$*); Eco Abdominal, Renal, Tiroideo, Pélvico, Testicular o Partes Blandas (*20$*).\n\n"
-            "Pulsa *Ver Tarifas* para el detalle completo o *Agendar Cita*."
+            "Los datos bancarios exactos te aparecerán automáticamente al pulsar *Agendar Cita* según tu estudio."
         )
 
     if any(w in q for w in ["donde", "dónde", "ubicacion", "ubicación", "direccion", "dirección", "horario", "hora", "atienden", "telefono", "teléfono"]):

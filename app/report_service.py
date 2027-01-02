@@ -103,12 +103,30 @@ def _build_confirm_label(appt: Appointment) -> str:
     return "Pendiente"
 
 
-def _split_study_and_payment(raw_notes: str | None) -> tuple[str, str]:
-    notes = raw_notes or "Consulta"
-    if " | Pago: " in notes:
-        study, pay_method = notes.split(" | Pago: ", 1)
-        return study.strip(), pay_method.strip()
-    return notes.strip(), "No especificado"
+def _split_appointment_notes(raw_notes: str | None) -> tuple[str, str, str]:
+    """
+    Parsea notes en formato:
+    - 'Estudio | Condición: Silla de ruedas | Pago: Pago Móvil'
+    - 'Estudio | Pago: Pago Móvil' (registros anteriores)
+    Devuelve (estudio, condición_especial, forma_pago).
+    """
+    parts = [p.strip() for p in (raw_notes or "Consulta").split(" | ") if p.strip()]
+    study = parts[0] if parts else "Consulta"
+    special_condition = "Ninguna"
+    pay_method = "No especificado"
+
+    for seg in parts[1:]:
+        low = seg.lower()
+        if low.startswith("condición:") or low.startswith("condicion:"):
+            val = seg.split(":", 1)[1].strip()
+            if val:
+                special_condition = val
+        elif low.startswith("pago:"):
+            val = seg.split(":", 1)[1].strip()
+            if val:
+                pay_method = val
+
+    return study, special_condition, pay_method
 
 
 def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> list[dict]:
@@ -131,7 +149,7 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
     rows = []
     for idx, appt in enumerate(appointments, start=1):
         patient = appt.patient
-        study, pay_method = _split_study_and_payment(appt.symptoms_notes)
+        study, special_condition, pay_method = _split_appointment_notes(appt.symptoms_notes)
 
         rows.append(
             {
@@ -142,6 +160,7 @@ def get_walk_in_report_rows(db: Session, doctor_id: int, target_date: date) -> l
                 "secondary_phone": getattr(patient, "secondary_phone", None) or "-",
                 "address": getattr(patient, "address", None) or "-",
                 "study": study,
+                "special_condition": special_condition,
                 "payment": pay_method,
                 "confirmed_status": _build_confirm_label(appt),
             }
@@ -154,7 +173,7 @@ def get_mapa_holter_report_rows(db: Session, target_date: date) -> list[dict]:
     rows = []
     for idx, appt in enumerate(appointments, start=1):
         patient = appt.patient
-        study, pay_method = _split_study_and_payment(appt.symptoms_notes)
+        study, _, pay_method = _split_appointment_notes(appt.symptoms_notes)
         study_code = get_device_study_type(study)
         short_study = "Holter de Ritmo" if study_code == "HOLTER" else "MAPA de Tensión"
 
@@ -240,8 +259,9 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
     )
     pdf.ln(2.5)
 
-    col_widths = [9, 51, 24, 44, 56, 30, 23, 22]
-    headers = ["#", "Paciente", "Cédula", "Teléfonos", "Estudio / Motivo", "Forma Pago", "Confirmó", "Asistió"]
+    # Suma exacta: 259 mm
+    col_widths = [8, 44, 22, 38, 48, 29, 28, 22, 20]
+    headers = ["#", "Paciente", "Cédula", "Teléfonos", "Estudio / Motivo", "Cond. Esp.", "Forma Pago", "Confirmó", "Asistió"]
 
     for sec_idx, (doctor_name, rows) in enumerate(sections):
         if sec_idx > 0 and pdf.get_y() > 165:
@@ -291,17 +311,20 @@ def build_combined_patients_pdf(target_date: date, sections: list[tuple[str, lis
                 if r["secondary_phone"] and r["secondary_phone"] != "-":
                     phones_txt += f" / {r['secondary_phone']}"
 
+                pay_txt = (r["payment"] or "").replace("Transferencia Bancaria", "Transferencia")
+
                 values = [
                     str(r["order"]),
-                    r["full_name"][:31],
-                    r["document_id"][:15],
-                    phones_txt[:26],
-                    r["study"][:34],
-                    r["payment"][:18],
-                    r["confirmed_status"][:12],
+                    r["full_name"][:26],
+                    r["document_id"][:13],
+                    phones_txt[:23],
+                    r["study"][:29],
+                    r["special_condition"][:17],
+                    pay_txt[:16],
+                    r["confirmed_status"][:11],
                     "[   ]",
                 ]
-                aligns = ["C", "L", "C", "C", "L", "C", "C", "C"]
+                aligns = ["C", "L", "C", "C", "L", "C", "C", "C", "C"]
 
                 for w, val, al in zip(col_widths, values, aligns):
                     pdf.cell(w, 6.0, _latin1(val), border=1, align=al, fill=fill)
@@ -469,14 +492,15 @@ def build_mapa_holter_daily_pdf(target_date: date, rows: list[dict]) -> bytes:
 
 _EXCEL_COLUMNS = [
     ("Orden (#)", 11),
-    ("Nombre y Apellido", 30),
-    ("Cédula", 16),
-    ("Teléfono WhatsApp", 20),
-    ("Teléfono Alternativo", 20),
-    ("Domicilio", 34),
-    ("Estudio / Motivo", 34),
-    ("Forma de Pago", 22),
-    ("Confirmó", 15),
+    ("Nombre y Apellido", 28),
+    ("Cédula", 15),
+    ("Teléfono WhatsApp", 19),
+    ("Teléfono Alternativo", 19),
+    ("Domicilio", 30),
+    ("Estudio / Motivo", 32),
+    ("Condición Especial", 22),
+    ("Forma de Pago", 20),
+    ("Confirmó", 14),
     ("Asistencia / Obs.", 22),
 ]
 
@@ -534,6 +558,7 @@ def _write_excel_table(ws, start_row: int, rows: list[dict], styles: dict) -> in
             r["secondary_phone"],
             r["address"],
             r["study"],
+            r["special_condition"],
             r["payment"],
             r["confirmed_status"],
             "",
@@ -545,7 +570,7 @@ def _write_excel_table(ws, start_row: int, rows: list[dict], styles: dict) -> in
             if idx % 2 == 1:
                 cell.fill = styles["zebra_fill"]
             cell.alignment = Alignment(
-                horizontal="center" if c_idx in (1, 3, 4, 5, 8, 9) else "left",
+                horizontal="center" if c_idx in (1, 3, 4, 5, 8, 9, 10) else "left",
                 vertical="center",
             )
         cur_row += 1
@@ -569,13 +594,13 @@ def build_combined_patients_excel(target_date: date, sections: list[tuple[str, l
     ws_all.title = "Listado Conjunto"
     _apply_column_widths(ws_all)
 
-    ws_all.merge_cells("A1:J1")
+    ws_all.merge_cells("A1:K1")
     ws_all["A1"] = "POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - LISTADO CONJUNTO"
     ws_all["A1"].font = styles["title_font"]
     ws_all["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws_all.row_dimensions[1].height = 24
 
-    ws_all.merge_cells("A2:J2")
+    ws_all.merge_cells("A2:K2")
     ws_all["A2"] = (
         f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
         f"(Orden de llegada) | Total: {total_patients} / {total_capacity} pacientes"
@@ -606,13 +631,13 @@ def build_combined_patients_excel(target_date: date, sections: list[tuple[str, l
         ws = wb.create_sheet(title=doctor_name[:31])
         _apply_column_widths(ws)
 
-        ws.merge_cells("A1:J1")
+        ws.merge_cells("A1:K1")
         ws["A1"] = f"POLICLÍNICA SAN FELIPE (CONSULTORIO 5) - {doctor_name.upper()}"
         ws["A1"].font = styles["title_font"]
         ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
         ws.row_dimensions[1].height = 24
 
-        ws.merge_cells("A2:J2")
+        ws.merge_cells("A2:K2")
         ws["A2"] = (
             f"Fecha: Lunes {target_date.strftime('%d/%m/%Y')} | Horario: 8:30 AM - 12:00 PM "
             f"(Orden de llegada) | Total: {len(rows)} / 10 pacientes"

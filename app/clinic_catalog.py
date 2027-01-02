@@ -11,7 +11,7 @@ DEVICE_STUDY_SLOT_MINUTES = 15    # Bloques internos en Calendar: 7:00, 7:15, 7:
 
 def get_device_study_type(text: str | None) -> str | None:
     """Devuelve 'HOLTER', 'MAPA' o None (ignorando consultas de lectura/resultados)."""
-    low = (text or "").lower()
+    low = (text or "").split(" | ", 1)[0].lower()
     if any(w in low for w in ("resultado", "revision", "revisión", "lectura", "informe de")):
         return None
     if "holter" in low:
@@ -23,6 +23,143 @@ def get_device_study_type(text: str | None) -> str | None:
 
 def is_device_study_text(text: str | None) -> bool:
     return get_device_study_type(text) is not None
+
+
+SPECIAL_CONDITION_OPTIONS = [
+    {
+        "id": "cond_ninguna",
+        "title": "Ninguna",
+        "description": "No requiere asistencia especial",
+        "label": "Ninguna",
+    },
+    {
+        "id": "cond_silla",
+        "title": "Silla de ruedas",
+        "description": "Acceso o asistencia con silla de ruedas",
+        "label": "Silla de ruedas",
+    },
+    {
+        "id": "cond_camilla",
+        "title": "Camilla",
+        "description": "Traslado o atención en camilla",
+        "label": "Camilla",
+    },
+    {
+        "id": "cond_ambulancia",
+        "title": "Ambulancia",
+        "description": "Llegada en ambulancia",
+        "label": "Ambulancia",
+    },
+    {
+        "id": "cond_otra",
+        "title": "Otra condición",
+        "description": "Escribir la condición manualmente",
+        "label": "Otra",
+    },
+]
+
+# Cuentas bancarias diferenciadas según especialista y tipo de estudio
+PAYMENT_ACCOUNTS = {
+    "DAMIANA": {
+        "has_transfer": True,
+        "methods": {
+            "PAGO_MOVIL": (
+                "📲 *Datos para Pago Móvil — Dra. Damiana Arrieche (Tasa BCV):*\n"
+                "• *Bancos:* Provincial / Venezuela\n"
+                "• *Teléfono:* 0424-5622923\n"
+                "• *Cédula:* 13.984.498\n"
+                "• *Titular:* Damiana Arrieche\n\n"
+                "_(💡 Envía el comprobante al 0424-5622923 o muéstralo al llegar al Consultorio 5)_."
+            ),
+            "TRANSFERENCIA": (
+                "🏦 *Datos para Transferencia — Dra. Damiana Arrieche (Tasa BCV):*\n"
+                "• *Venezuela (Ahorro):* `01020112820101018080`\n"
+                "• *Provincial (Corriente):* `01082412500100104640`\n"
+                "• *Bancaribe (Ahorro):* `01140300083001508694`\n"
+                "• *Banesco (Corriente):* `01340405444051064228`\n"
+                "• *Provincial en Divisas ($):* `0108-2412-53-0100272128`\n\n"
+                "• *Titular:* Damiana Arrieche\n"
+                "• *Cédula:* 13.984.498\n"
+                "• *Correo:* Damiana_a@hotmail.com\n\n"
+                "_(💡 Envía el comprobante al 0424-5622923 o muéstralo al llegar al Consultorio 5)_."
+            ),
+            "EFECTIVO": (
+                "💵 *Pago en Efectivo ($):*\n"
+                "• Puedes cancelar directamente en divisas en efectivo al llegar al *Consultorio 5* (se recomienda traer monto exacto o billetes en buen estado)."
+            ),
+        },
+    },
+    "ESTUDIOS_C5": {
+        "has_transfer": False,
+        "methods": {
+            "PAGO_MOVIL": (
+                "📲 *Datos para Pago Móvil — Estudios Consultorio 5 (Tasa BCV):*\n"
+                "_(Aplica para Holter, MAPA, Dopplers y estudios de la Dra. Itziar Zorroza)_\n"
+                "• *Banco:* Banco de Venezuela\n"
+                "• *Teléfono:* 0424-5042696\n"
+                "• *Cédula:* 7.916.666\n"
+                "• *Enviar capture a:* 0416-4561358\n\n"
+                "_(💡 Envía el capture al *0416-4561358* o muéstralo al llegar al Consultorio 5)_."
+            ),
+            "EFECTIVO": (
+                "💵 *Pago en Efectivo ($):*\n"
+                "• Puedes cancelar directamente en divisas en efectivo al llegar al *Consultorio 5* (se recomienda traer monto exacto o billetes en buen estado)."
+            ),
+        },
+    },
+    "GABRIEL_CONSULTA": {
+        "has_transfer": True,
+        "methods": {
+            "PAGO_MOVIL": (
+                "📲 *Datos para Pago Móvil — Consulta Dr. Gabriel Arrieche (Tasa BCV):*\n"
+                "• *Banco:* Provincial (0108)\n"
+                "• *Teléfono:* 0424-5566631\n"
+                "• *Cédula:* 16.481.861\n\n"
+                "_(💡 Envía el comprobante al llegar al Consultorio 5 o al 0416-4561358)_."
+            ),
+            "TRANSFERENCIA": (
+                "🏦 *Datos — Consulta Dr. Gabriel Arrieche (Tasa BCV):*\n"
+                "• *Banco:* Provincial (0108)\n"
+                "• *Cédula:* 16.481.861\n"
+                "• *Teléfono:* 0424-5566631\n\n"
+                "_(💡 Si necesitas el número de cuenta completo para transferencia interbancaria, solicítalo al 0416-4561358 o cancela por Pago Móvil con los datos de arriba)_."
+            ),
+            "EFECTIVO": (
+                "💵 *Pago en Efectivo ($):*\n"
+                "• Puedes cancelar directamente en divisas en efectivo al llegar al *Consultorio 5* (se recomienda traer monto exacto o billetes en buen estado)."
+            ),
+        },
+    },
+}
+
+
+def get_payment_profile_for_booking(doctor_name: str, study_text: str | None) -> dict:
+    """
+    Devuelve el perfil de pago exacto según especialista y estudio:
+    - Holter, MAPA, TODOS los estudios de Dra. Itziar y TODOS los Dopplers de Dr. Gabriel -> ESTUDIOS_C5 (solo Pago Móvil / Efectivo)
+    - Dra. Damiana (Consulta + EKG, Ecocardiograma TT, Consulta + Eco TT, Otro no Holter/MAPA) -> DAMIANA
+    - Dr. Gabriel (Consulta y Otro no Doppler) -> GABRIEL_CONSULTA
+    """
+    doc_low = (doctor_name or "").lower()
+    study_low = (study_text or "").split(" | ", 1)[0].lower()
+
+    if is_device_study_text(study_low):
+        return PAYMENT_ACCOUNTS["ESTUDIOS_C5"]
+
+    if "itziar" in doc_low:
+        return PAYMENT_ACCOUNTS["ESTUDIOS_C5"]
+
+    if "gabriel" in doc_low:
+        if any(kw in study_low for kw in ("doppler", "ecodoppler")):
+            return PAYMENT_ACCOUNTS["ESTUDIOS_C5"]
+        return PAYMENT_ACCOUNTS["GABRIEL_CONSULTA"]
+
+    return PAYMENT_ACCOUNTS["DAMIANA"]
+
+
+def format_payment_method_text(profile: dict, pay_key: str) -> str:
+    methods = profile.get("methods") or {}
+    return methods.get(pay_key) or methods.get("PAGO_MOVIL", "")
 
 
 HOLTER_SHORT_RECOMMENDATIONS = (
@@ -47,30 +184,6 @@ CLINIC_LOCATION_TEXT = (
     "📞 *Teléfonos:* 0416-4561358 / 0424-5622923\n"
     "🗺️ *Maps:* https://maps.google.com/?q=Policlinica+San+Felipe+Yaracuy"
 )
-
-
-PAYMENT_METHODS_INFO = {
-    "PAGO_MOVIL": (
-        "📲 *Datos para Pago Móvil (Tasa BCV del día):*\n"
-        "• *Banco:* [Por definir — Ej. Banesco / Mercantil]\n"
-        "• *Teléfono:* [04XX-XXXXXXX]\n"
-        "• *Cédula / RIF:* [V-XXXXXXXX]\n"
-        "• *Titular:* [Nombre del Titular]\n\n"
-        "_(💡 Puedes realizar el pago el día de tu consulta o enviarnos el comprobante al llegar al consultorio)_."
-    ),
-    "TRANSFERENCIA": (
-        "🏦 *Datos para Transferencia Bancaria (Tasa BCV del día):*\n"
-        "• *Banco:* [Por definir — Ej. Banesco / Mercantil]\n"
-        "• *Cuenta Corriente:* [01XX-XXXX-XX-XXXXXXXXXX]\n"
-        "• *Titular:* [Nombre del Titular]\n"
-        "• *Cédula / RIF:* [V-XXXXXXXX]\n\n"
-        "_(💡 Puedes realizar la transferencia el día de tu consulta o mostrar el comprobante al llegar al consultorio)_."
-    ),
-    "EFECTIVO": (
-        "💵 *Pago en Efectivo ($):*\n"
-        "• Puedes cancelar directamente en divisas en efectivo al llegar al *Consultorio 5* (se recomienda traer monto exacto o billetes en buen estado)."
-    ),
-}
 
 # Opciones de estudio/motivo para la Dra. Damiana Arrieche
 DAMIANA_SERVICES = [
@@ -222,7 +335,7 @@ DOCTORS_CATALOG = [
     },
     {
         "full_name": "Dra. Itziar Zorroza",
-        "short_desc": "Imagenología | Lun 9:00 AM (Orden de llegada)",
+        "short_desc": "Imagenología | Lun 8:30 AM (Orden de llegada)",
         "slot_duration_minutes": 20,
         "booking_mode": "WALK_IN",
         "max_patients_per_day": 10,
