@@ -69,7 +69,6 @@ PAYMENT_ACCOUNTS = {
                 "• *Teléfono:* 0424-5622923\n"
                 "• *Cédula:* 13.984.498\n"
                 "• *Titular:* Damiana Arrieche\n\n"
-                "_(💡 Envía el comprobante al 0424-5622923 o muéstralo al llegar al Consultorio 5)_."
             ),
             "TRANSFERENCIA": (
                 "🏦 *Datos para Transferencia — Dra. Damiana Arrieche (Tasa BCV):*\n"
@@ -81,7 +80,6 @@ PAYMENT_ACCOUNTS = {
                 "• *Titular:* Damiana Arrieche\n"
                 "• *Cédula:* 13.984.498\n"
                 "• *Correo:* Damiana_a@hotmail.com\n\n"
-                "_(💡 Envía el comprobante al 0424-5622923 o muéstralo al llegar al Consultorio 5)_."
             ),
             "EFECTIVO": (
                 "💵 *Pago en Efectivo ($):*\n"
@@ -93,13 +91,11 @@ PAYMENT_ACCOUNTS = {
         "has_transfer": False,
         "methods": {
             "PAGO_MOVIL": (
-                "📲 *Datos para Pago Móvil — Estudios Consultorio 5 (Tasa BCV):*\n"
-                "_(Aplica para Holter, MAPA, Dopplers y estudios de la Dra. Itziar Zorroza)_\n"
+                "📲 *Datos para Pago Móvil — (Tasa BCV):*\n"
                 "• *Banco:* Banco de Venezuela\n"
                 "• *Teléfono:* 0424-5042696\n"
                 "• *Cédula:* 7.916.666\n"
                 "• *Enviar capture a:* 0416-4561358\n\n"
-                "_(💡 Envía el capture al *0416-4561358* o muéstralo al llegar al Consultorio 5)_."
             ),
             "EFECTIVO": (
                 "💵 *Pago en Efectivo ($):*\n"
@@ -111,11 +107,10 @@ PAYMENT_ACCOUNTS = {
         "has_transfer": True,
         "methods": {
             "PAGO_MOVIL": (
-                "📲 *Datos para Pago Móvil — Consulta Dr. Gabriel Arrieche (Tasa BCV):*\n"
+                "📲 *Datos para Pago Móvil — Dr. Gabriel Arrieche (Tasa BCV):*\n"
                 "• *Banco:* Provincial (0108)\n"
                 "• *Teléfono:* 0424-5566631\n"
                 "• *Cédula:* 16.481.861\n\n"
-                "_(💡 Envía el comprobante al llegar al Consultorio 5 o al 0416-4561358)_."
             ),
             "TRANSFERENCIA": (
                 "🏦 *Datos — Consulta Dr. Gabriel Arrieche (Tasa BCV):*\n"

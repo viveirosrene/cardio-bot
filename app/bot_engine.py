@@ -490,7 +490,6 @@ async def send_main_menu(to: str):
         "🏥 *Policlínica San Felipe*\n\n"
         f"{bcv_line}"
         "¡Hola! Bienvenido a nuestro asistente virtual. Puedes pulsar un botón o *escribirme directamente tu duda* sobre estudios, precios en $ (BCV), horarios o preparación.\n\n"
-        "_(⚠️ Si presentas dolor en el pecho, opresión o falta de aire, escríbelo de inmediato)_"
     )
     buttons = [
         {"id": "menu_agendar", "title": "Agendar Cita"},
