@@ -18,25 +18,7 @@ from app.bcv_service import get_bcv_usd_rate
 from fastapi.responses import HTMLResponse
 
 
-@app.get("/privacidad", response_class=HTMLResponse)
-async def privacy_policy():
-  return """
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Política de Privacidad — Consultorio de Cardiología</title>
-    </head>
-    <body style="font-family: Arial, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222;">
-        <h1>Política de Privacidad</h1>
-        <p><strong>Consultorio de Cardiología y Diagnóstico — Policlínica San Felipe (Consultorio 5)</strong></p>
-        <p>Los datos personales suministrados a través de nuestro canal oficial de WhatsApp (nombre, cédula, teléfono, domicilio y motivo de consulta) se utilizan exclusivamente para gestionar el agendamiento, confirmación, recordatorios y listas de espera de citas médicas y estudios diagnósticos.</p>
-        <p>No vendemos ni compartimos tu información con terceros ajenos a la atención médica del consultorio.</p>
-        <p>Si deseas actualizar o solicitar la eliminación de tus datos, puedes escribir directamente a nuestro WhatsApp oficial o acudir al Consultorio 5 (Av. 9 con calle 8, San Felipe, Yaracuy).</p>
-    </body>
-    </html>
-    """
+
 load_dotenv()
 
 Base.metadata.create_all(bind=engine)
@@ -253,4 +235,25 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
     except (KeyError, IndexError):
         pass
 
+
     return {"status": "ok"}
+
+@app.get("/privacidad", response_class=HTMLResponse)
+async def privacy_policy():
+  return """
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Política de Privacidad — Consultorio de Cardiología</title>
+    </head>
+    <body style="font-family: Arial, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222;">
+        <h1>Política de Privacidad</h1>
+        <p><strong>Consultorio de Cardiología y Diagnóstico — Policlínica San Felipe (Consultorio 5)</strong></p>
+        <p>Los datos personales suministrados a través de nuestro canal oficial de WhatsApp (nombre, cédula, teléfono, domicilio y motivo de consulta) se utilizan exclusivamente para gestionar el agendamiento, confirmación, recordatorios y listas de espera de citas médicas y estudios diagnósticos.</p>
+        <p>No vendemos ni compartimos tu información con terceros ajenos a la atención médica del consultorio.</p>
+        <p>Si deseas actualizar o solicitar la eliminación de tus datos, puedes escribir directamente a nuestro WhatsApp oficial o acudir al Consultorio 5 (Av. 9 con calle 8, San Felipe, Yaracuy).</p>
+    </body>
+    </html>
+    """
